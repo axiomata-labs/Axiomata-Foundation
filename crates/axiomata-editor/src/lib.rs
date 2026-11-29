@@ -3,7 +3,9 @@
 //! document with its selections and undo history, and characters as a person sees them (step 1); the editing
 //! [`commands`] and several cursors ([`multicursor`]), a formatter's or server's changes as small edits
 //! ([`text_changes`], [`apply_text_edits`] over the line [`diff`]), snippets and their tab stops ([`snippet`]), and an
-//! agent's trail ([`trail_of`]) (step 2). No UI: Lohe draws it on Schimmer.
+//! agent's trail ([`trail_of`]) (step 2); the text as rows on screen ([`layout`]: wrapping, the rows of a view and
+//! where things are on them, sticky scroll, line numbers, the minimap, indentation guides and the cursor's glide) and
+//! folding ([`fold`]) (step 3, L1–L10). No UI: Lohe draws it on Schimmer.
 //!
 //! It is a port of the editor engine in Axiomata-OS (`apps/axiomata/src/editor/`), case by case, with three changes
 //! the move to Rust brings:
@@ -23,7 +25,9 @@ mod detect;
 pub mod diff;
 mod document;
 mod error;
+pub mod fold;
 mod language;
+pub mod layout;
 pub mod multicursor;
 mod position;
 mod rope;
@@ -43,7 +47,9 @@ pub use document::{
     Change, Document, EditKind, Follower, MERGE_WINDOW, Millis, TextChange, end_after,
 };
 pub use error::EditError;
-pub use language::line_comment_for;
+pub use fold::{FoldRange, FoldRanges, FoldState};
+pub use language::{is_markdown, line_comment_for};
+pub use layout::{Rows, VisualLayout, WrapOptions};
 pub use position::{Pos, Range, Selection};
 pub use rope::{Replaced, Rope};
 pub use snippet::SnippetSession;

@@ -1,5 +1,5 @@
-//! How fast the text core is on large files (rust-core.md R5, S6): opening, typing, undoing, one very long line, and
-//! a formatter's run over a large file (the line diff, applying its changes, the trail).
+//! How fast the text core is on large files (rust-core.md R5, S6, L3): opening, typing, undoing, one very long line,
+//! a formatter's run over a large file (the line diff, applying its changes, the trail), and the rows of a large file.
 //!
 //! `cargo run --release -p axiomata-editor --example bench [-- FILE…]` measures generated texts and, if given, real
 //! files. Every number is the median of a few runs, in milliseconds, or in microseconds for one keystroke.
@@ -180,6 +180,55 @@ fn measure_diff(name: &str, text: &str, step: usize) {
     );
 }
 
+/// The rows of a large file (rust-core.md L3): the first layout, and laying out again after each typed key — the
+/// whole prefix sum is rebuilt every time — with or without wrapping at 40 cells, and with a fold every 100 lines.
+fn measure_layout(name: &str, text: &str, wrap: bool) {
+    let options = axiomata_editor::WrapOptions {
+        wrap,
+        width: 40,
+        tab_size: 4,
+    };
+    let keys = KEYS / 10;
+    let mut first = Vec::new();
+    let mut per_key = Vec::new();
+    let mut total_rows = 0;
+    for run in 0..RUNS {
+        let mut doc = Document::new(text, FALLBACK);
+        let mut folds = axiomata_editor::FoldState::fixed();
+        let lines = doc.rope().line_count();
+        let ranges: Vec<_> = (0..lines.saturating_sub(10))
+            .step_by(100)
+            .map(|start| axiomata_editor::FoldRange::new(start, start + 5))
+            .collect();
+        folds.close_all(&mut doc, &ranges);
+        let mut layout = axiomata_editor::VisualLayout::new(options);
+        let t = Instant::now();
+        total_rows = layout.current(&mut doc, &mut folds).total_rows();
+        first.push(t.elapsed());
+
+        let mut rnd = Lcg(run as u64 + 1);
+        let mut spent = Duration::ZERO;
+        for k in 0..keys {
+            if k % 20 == 0 {
+                // A shown line, so the cursor opens no fold on the way.
+                let line = rnd.below(lines / 100) * 100;
+                doc.set_selection(Selection::cursor(Pos::new(line, 0)), false);
+            }
+            type_char(&mut doc, "x", k as u64 * 100);
+            let t = Instant::now();
+            let _ = layout.current(&mut doc, &mut folds).total_rows();
+            spent += t.elapsed();
+        }
+        per_key.push(spent / u32::try_from(keys).unwrap_or(1));
+    }
+    println!(
+        "{name:<34} {:<9} {total_rows:>8} rows: first layout {:>10}   again per key {:>10}",
+        if wrap { "wrapped" } else { "unwrapped" },
+        ms(median(first)),
+        ms(median(per_key)),
+    );
+}
+
 fn numbered(lines: usize) -> String {
     (0..lines)
         .map(|i| format!("    let value_{i} = compute(\"line {i}\", äöü, 🙂);"))
@@ -197,6 +246,15 @@ fn main() {
         let text = numbered(lines);
         measure_diff(&format!("format {lines} lines, every {step}."), &text, step);
     }
+    for lines in [100_000, 400_000] {
+        let text = numbered(lines);
+        for wrap in [false, true] {
+            measure_layout(&format!("layout {lines} lines"), &text, wrap);
+        }
+    }
+    // Plain ASCII wraps without Unicode segmentation.
+    let ascii = numbered(400_000).replace("äöü, 🙂", "aou, :)");
+    measure_layout("layout 400000 ASCII lines", &ascii, true);
     for path in std::env::args().skip(1) {
         match std::fs::read_to_string(&path) {
             Ok(text) => measure(&path, &text),
