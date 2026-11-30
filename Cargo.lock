@@ -101,8 +101,10 @@ dependencies = [
 name = "axiomata-editor"
 version = "0.1.0"
 dependencies = [
+ "axiomata-files",
  "proptest",
  "regex",
+ "serde_json",
  "thiserror",
  "unicode-segmentation",
  "unicode-width",

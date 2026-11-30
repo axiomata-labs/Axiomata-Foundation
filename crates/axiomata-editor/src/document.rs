@@ -19,6 +19,7 @@
 //! tab stops), none taking anything away from another (`docs/plans/rust-core.md` S3).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::detect::{
     FileShape, Indent, body_for_store, detect_indent, detect_shape, join_for_save,
@@ -46,8 +47,9 @@ pub struct Millis(pub u64);
 pub const MERGE_WINDOW: Millis = Millis(1000);
 
 /// One replacement as it hit the text, in both coordinate systems a syntax tree needs (tree-sitter's `InputEdit`):
-/// positions and byte offsets, before and after.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// positions and byte offsets, before and after. With the text it put in: a language server is sent exactly what went
+/// in (`rust-core.md` P8), and a later change may already have overwritten it in the document.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextChange {
     /// Where the replaced text started.
     pub start: Pos,
@@ -61,6 +63,8 @@ pub struct TextChange {
     pub old_end_byte: usize,
     /// `new_end` as a byte offset into the text after the change.
     pub new_end_byte: usize,
+    /// The text put in, `\n`-separated (the store's form). Shared, so reading a change costs no copy.
+    pub text: Arc<str>,
 }
 
 /// One replacement, in the coordinates of the text at the moment it is applied.
@@ -145,6 +149,7 @@ fn replace_on(
         start_byte,
         old_end_byte,
         new_end_byte: start_byte + text.len(),
+        text: Arc::from(text),
     });
     Ok(next.rope)
 }
@@ -189,7 +194,7 @@ impl ChangeLog {
 
     fn extend(&mut self, recorded: &[TextChange]) {
         if self.is_followed() {
-            self.changes.extend(recorded.iter().copied());
+            self.changes.extend(recorded.iter().cloned());
         }
     }
 
@@ -201,7 +206,7 @@ impl ChangeLog {
         // Within the log: `reader.1` lies in `base..=end` while the reader is known (`trim` keeps it so).
         let from = usize::try_from(reader.1 - self.base).unwrap_or(usize::MAX);
         reader.1 = end;
-        let read = self.changes.iter().skip(from).copied().collect();
+        let read = self.changes.iter().skip(from).cloned().collect();
         self.trim();
         read
     }
@@ -730,6 +735,12 @@ impl Document {
             start_byte: 0,
             old_end_byte: self.rope.len(),
             new_end_byte: rope.len(),
+            // The whole text, kept only while someone reads the changes.
+            text: if self.log.is_followed() {
+                Arc::from(body)
+            } else {
+                Arc::from("")
+            },
         };
         (rope, change)
     }
@@ -1189,6 +1200,7 @@ mod tests {
             start_byte: 3,
             old_end_byte: 3,
             new_end_byte: 5,
+            text: Arc::from("ö"),
         };
         assert_eq!(doc.changes_since(&follower), [change]);
         undo(&mut doc);

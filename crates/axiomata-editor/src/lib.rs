@@ -30,6 +30,7 @@ mod error;
 pub mod fold;
 mod language;
 pub mod layout;
+pub mod lsp;
 pub mod multicursor;
 mod position;
 mod rope;
@@ -51,7 +52,7 @@ pub use document::{
 };
 pub use error::EditError;
 pub use fold::{FoldRange, FoldRanges, FoldState};
-pub use language::{is_markdown, line_comment_for};
+pub use language::{detect_language, is_markdown, line_comment_for, lsp_language_id};
 pub use layout::{Decorations, LineDecoration, Rows, VisualLayout, WrapOptions};
 pub use position::{Pos, Range, Selection};
 pub use rope::{Replaced, Rope};

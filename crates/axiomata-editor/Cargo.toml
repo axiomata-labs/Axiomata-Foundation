@@ -10,10 +10,14 @@ description = "The text core of a code editor: a rope of lines, positions in UTF
 thiserror.workspace = true
 # The word characters (`\p{L}\p{N}\p{M}_`) of a word motion, exactly as the editor in Axiomata-OS has them.
 regex.workspace = true
+# Language server messages are JSON (`rust-core.md` P2).
+serde_json.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+# The live check against a real language server goes through the host (`rust-core.md` P7).
+axiomata-files = { path = "../axiomata-files" }
 proptest.workspace = true
 
 [lints.rust]
