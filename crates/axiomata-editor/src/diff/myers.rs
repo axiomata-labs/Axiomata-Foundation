@@ -1,5 +1,6 @@
 //! The difference between two sequences (Axiomata-OS `editor/diff/myers.ts`): Myers' O(ND) algorithm, for the lines
-//! a new text changed (`text_edits`, the trail) and later the words inside a changed line and the diff view.
+//! a new text changed (`text_edits`, the trail), the words inside a changed line ([`super::word_changes`]) and the
+//! hunks between two texts ([`super::hunks_from_texts`]).
 //!
 //! * **Common ends are trimmed first**, so an edit in the middle of a long file costs as much as the edit, not the
 //!   file.

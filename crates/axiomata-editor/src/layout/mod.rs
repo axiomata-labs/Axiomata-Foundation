@@ -12,7 +12,10 @@
 //! * [`sticky_at`] pins the headers of the blocks the view is inside, [`line_label`] numbers the gutter,
 //!   [`minimap_layout`] and [`ink_runs`] draw the minimap, [`indent_guides`] and [`step_cursor`] what lies around the
 //!   text.
+//! * [`LineDecoration`]s say what a line shows beyond its text — a diff's colours, gutter labels, word marks and
+//!   buttons (D8); behind [`Decorations`], the gutter shows their labels instead of line numbers.
 
+mod decor;
 mod geometry;
 mod glide;
 mod guides;
@@ -22,6 +25,10 @@ mod sticky;
 mod visual;
 mod wrap;
 
+pub use decor::{
+    DecorKind, Decorations, FoldAction, Gutter, HunkAction, Label, LineAction, LineDecoration,
+    LineMark, MarkKind, Note, Sign, gutter_text,
+};
 pub use geometry::{Cell, RowSlice, Run};
 pub use glide::{CursorMotion, GlideStrength, MotionOptions, Point, glide_motion, step_cursor};
 pub use guides::indent_guides;

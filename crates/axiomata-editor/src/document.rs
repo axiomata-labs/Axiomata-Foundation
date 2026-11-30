@@ -246,6 +246,8 @@ pub struct Document {
     group: Option<Group>,
     next_step: u64,
     log: ChangeLog,
+    /// Refuses every change of the text (D9: a diff pane).
+    read_only: bool,
 }
 
 impl Document {
@@ -272,6 +274,7 @@ impl Document {
             group: None,
             next_step: 0,
             log: ChangeLog::default(),
+            read_only: false,
         }
     }
 
@@ -378,6 +381,28 @@ impl Document {
         self.group.is_some()
     }
 
+    /// Makes the document read-only, or editable again. While read-only every change of the text — an edit, undo,
+    /// redo, a replacement as a whole, a reload — fails with [`EditError::ReadOnly`]; moving, selecting and copying
+    /// stay.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    /// Whether the document refuses changes of its text.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// [`EditError::ReadOnly`] while the document is read-only.
+    fn check_writable(&self) -> Result<(), EditError> {
+        if self.read_only {
+            Err(EditError::ReadOnly)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Marks the current text as saved, and seals the step on top against merging.
     pub fn mark_saved(&mut self) {
         self.saved_top = self.top_id();
@@ -431,6 +456,7 @@ impl Document {
     /// # Errors
     /// When a change's range is reversed, or lies outside the text or inside a character, as the changes before it
     /// left it. Then nothing changed: not the text, the history, or the selection.
+    /// [`EditError::ReadOnly`] while the document is read-only.
     pub fn edit(
         &mut self,
         changes: &[Change],
@@ -438,6 +464,7 @@ impl Document {
         kind: EditKind,
         now: Millis,
     ) -> Result<(), EditError> {
+        self.check_writable()?;
         if changes.is_empty() {
             return Ok(());
         }
@@ -556,8 +583,10 @@ impl Document {
     /// Undoes the step on top; `false` when there is none.
     ///
     /// # Errors
-    /// Only if the history no longer fits the text, which is a bug; then nothing changed.
+    /// [`EditError::ReadOnly`] while the document is read-only; otherwise only if the history no longer fits the text,
+    /// which is a bug. Either way nothing changed.
     pub fn undo(&mut self) -> Result<bool, EditError> {
+        self.check_writable()?;
         self.group = None;
         let Some(step) = self.undo_stack.last() else {
             return Ok(false);
@@ -588,8 +617,10 @@ impl Document {
     /// Redoes the step undone last; `false` when there is none.
     ///
     /// # Errors
-    /// Only if the history no longer fits the text, which is a bug; then nothing changed.
+    /// [`EditError::ReadOnly`] while the document is read-only; otherwise only if the history no longer fits the text,
+    /// which is a bug. Either way nothing changed.
     pub fn redo(&mut self) -> Result<bool, EditError> {
+        self.check_writable()?;
         self.group = None;
         let Some(step) = self.redo_stack.last() else {
             return Ok(false);
@@ -619,7 +650,11 @@ impl Document {
 
     /// Replaces the whole text with `file_text` (in the file's own shape) as one undoable step — restoring kept
     /// unsaved work, which the owner may want to take back with ⌘Z.
-    pub fn replace_all(&mut self, file_text: &str, now: Millis) {
+    ///
+    /// # Errors
+    /// [`EditError::ReadOnly`] while the document is read-only; then nothing changed.
+    pub fn replace_all(&mut self, file_text: &str, now: Millis) -> Result<(), EditError> {
+        self.check_writable()?;
         let body = unix_breaks(body_for_store(file_text, self.shape)).into_owned();
         let (rope, change) = self.whole_text_replaced(&body);
         let removed = self.rope.text().to_owned();
@@ -636,11 +671,16 @@ impl Document {
             EditKind::Other,
             now,
         );
+        Ok(())
     }
 
     /// Replaces the whole text — a reload after an outside change. Clears the history (there is nothing to undo
     /// into) and counts as saved; the cursor stays as close to where it was as the new text allows.
-    pub fn reset(&mut self, file_text: &str) {
+    ///
+    /// # Errors
+    /// [`EditError::ReadOnly`] while the document is read-only; then nothing changed.
+    pub fn reset(&mut self, file_text: &str) -> Result<(), EditError> {
+        self.check_writable()?;
         self.shape = detect_shape(file_text);
         let body = unix_breaks(body_for_store(file_text, self.shape)).into_owned();
         let (rope, change) = self.whole_text_replaced(&body);
@@ -655,6 +695,7 @@ impl Document {
         self.extra_goals.clear();
         self.goal_column = None;
         self.revision += 1;
+        Ok(())
     }
 
     /// A bookmark in the document's changes: from now on every replacement of the text — edits, undo, redo,
@@ -867,6 +908,36 @@ mod tests {
     }
 
     #[test]
+    fn refuses_every_change_while_read_only_and_takes_them_again_after() {
+        let mut doc = Document::new("abc\n", FOUR);
+        insert(&mut doc, "x", EditKind::Typing, 0);
+        doc.set_read_only(true);
+        let change = Change {
+            range: Range::at(Pos::new(0, 0)),
+            text: "y".to_owned(),
+        };
+        let after = Selection::default();
+        assert_eq!(
+            doc.edit(
+                std::slice::from_ref(&change),
+                after,
+                EditKind::Other,
+                Millis(0)
+            ),
+            Err(EditError::ReadOnly)
+        );
+        assert_eq!(doc.undo(), Err(EditError::ReadOnly));
+        assert_eq!(doc.redo(), Err(EditError::ReadOnly));
+        assert_eq!(doc.replace_all("new", Millis(0)), Err(EditError::ReadOnly));
+        assert_eq!(doc.reset("new"), Err(EditError::ReadOnly));
+        assert_eq!(doc.rope().text(), "xabc");
+        assert!(doc.can_undo(), "the history is kept");
+        doc.set_read_only(false);
+        assert_eq!(doc.undo(), Ok(true));
+        assert_eq!(doc.rope().text(), "abc");
+    }
+
+    #[test]
     fn drops_the_redo_history_on_a_new_edit() {
         let mut doc = doc_from("|");
         type_text(&mut doc, "a", 0);
@@ -950,7 +1021,7 @@ mod tests {
     fn reloads_as_clean_with_no_history_keeping_the_cursor_where_it_can() {
         let mut doc = doc_from("line one\nline |two");
         type_text(&mut doc, "x", 0);
-        doc.reset("short\n");
+        doc.reset("short\n").expect("an editable document");
         assert!(!doc.dirty());
         assert!(!doc.can_undo());
         assert_eq!(show(&doc), "short|");
@@ -977,7 +1048,8 @@ mod tests {
     #[test]
     fn replaces_the_whole_text_as_one_undoable_step() {
         let mut doc = doc_from("old| text\n");
-        doc.replace_all("new\r\ntext\n", Millis(0));
+        doc.replace_all("new\r\ntext\n", Millis(0))
+            .expect("an editable document");
         assert_eq!(show(&doc), "|new\ntext");
         assert!(doc.dirty());
         undo(&mut doc);
@@ -1131,7 +1203,7 @@ mod tests {
             (p(0, 3), p(0, 5), p(0, 3))
         );
         // "äb" is three bytes; "newer" five.
-        doc.reset("newer\n");
+        doc.reset("newer\n").expect("an editable document");
         let reload = doc.changes_since(&follower);
         assert_eq!((reload[0].old_end_byte, reload[0].new_end_byte), (3, 5));
     }
@@ -1282,18 +1354,18 @@ mod tests {
     #[test]
     fn a_reload_keeps_the_cursor_off_the_middle_of_a_character() {
         let mut doc = doc_from("abcd|");
-        doc.reset("aé\n");
+        doc.reset("aé\n").expect("an editable document");
         assert_eq!(doc.selection(), cursor(0, 3));
         doc.set_selection(cursor(0, 3), false);
-        doc.reset("é");
+        doc.reset("é").expect("an editable document");
         assert_eq!(
             doc.selection(),
             cursor(0, 2),
             "column 3 lies past the end, at it"
         );
-        doc.reset("aé");
+        doc.reset("aé").expect("an editable document");
         doc.set_selection(cursor(0, 3), false);
-        doc.reset("ééé");
+        doc.reset("ééé").expect("an editable document");
         assert_eq!(
             doc.selection(),
             cursor(0, 2),

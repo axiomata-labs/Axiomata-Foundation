@@ -1,5 +1,6 @@
 //! How fast the text core is on large files (rust-core.md R5, S6, L3): opening, typing, undoing, one very long line,
-//! a formatter's run over a large file (the line diff, applying its changes, the trail), and the rows of a large file.
+//! a formatter's run over a large file (the line diff, applying its changes, the trail), the rows of a large file, and
+//! the diff view of one (D6).
 //!
 //! `cargo run --release -p axiomata-editor --example bench [-- FILE…]` measures generated texts and, if given, real
 //! files. Every number is the median of a few runs, in milliseconds, or in microseconds for one keystroke.
@@ -180,6 +181,56 @@ fn measure_diff(name: &str, text: &str, step: usize) {
     );
 }
 
+/// The diff view of a large file (rust-core.md D6): "Compare" with every `step`-th line changed — the hunks, the
+/// unified and the split panes — and "whole file" on and off in the unified view.
+fn measure_diff_view(name: &str, text: &str, step: usize) {
+    use axiomata_editor::diff::{DiffLayout, DiffSource, DiffView, side_rope};
+    let changed: String = text
+        .split('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            if i % step == 0 {
+                format!("{line} // changed")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (old, new) = (side_rope(text), side_rope(&changed));
+    let (mut hunks, mut unified, mut split, mut whole, mut back) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    let (mut count, mut rows) = (0, 0);
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        let source = DiffSource::compare(&old, &new);
+        hunks.push(t.elapsed());
+        count = source.hunks.len();
+        let t = Instant::now();
+        let mut view = DiffView::new(source.clone(), DiffLayout::Unified, None);
+        unified.push(t.elapsed());
+        let t = Instant::now();
+        let _ = DiffView::new(source, DiffLayout::Split, None);
+        split.push(t.elapsed());
+        let t = Instant::now();
+        view.set_whole_file(true);
+        whole.push(t.elapsed());
+        rows = view.panes()[0].line_count();
+        let t = Instant::now();
+        view.set_whole_file(false);
+        back.push(t.elapsed());
+    }
+    println!(
+        "{name:<34} {count:>6} hunks: hunks {:>10}   unified {:>10}   split {:>10}   whole file ({rows} rows) {:>10}   \
+         back {:>10}",
+        ms(median(hunks)),
+        ms(median(unified)),
+        ms(median(split)),
+        ms(median(whole)),
+        ms(median(back)),
+    );
+}
+
 /// The rows of a large file (rust-core.md L3): the first layout, and laying out again after each typed key — the
 /// whole prefix sum is rebuilt every time — with or without wrapping at 40 cells, and with a fold every 100 lines.
 fn measure_layout(name: &str, text: &str, wrap: bool) {
@@ -245,6 +296,10 @@ fn main() {
     for (lines, step) in [(100_000, 1000), (100_000, 50), (100_000, 1)] {
         let text = numbered(lines);
         measure_diff(&format!("format {lines} lines, every {step}."), &text, step);
+    }
+    for (lines, step) in [(100_000, 1000), (400_000, 1000), (100_000, 50)] {
+        let text = numbered(lines);
+        measure_diff_view(&format!("diff {lines} lines, every {step}."), &text, step);
     }
     for lines in [100_000, 400_000] {
         let text = numbered(lines);

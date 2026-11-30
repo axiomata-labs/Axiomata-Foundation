@@ -40,6 +40,17 @@ impl FoldState {
         Self::default()
     }
 
+    /// A fixed state for panes built anew in place of `previous`'s (a diff view's rebuild): nothing closed, and a
+    /// generation past `previous`'s. The new panes' documents start at revision 0 again, so without it a layout kept
+    /// across the rebuild would take its old rows for current.
+    pub(crate) fn fixed_after(previous: &Self) -> Self {
+        Self {
+            version: previous.version.saturating_add(1),
+            generation: previous.generation.saturating_add(1),
+            ..Self::default()
+        }
+    }
+
     /// A state that follows `doc`'s changes. Give its bookmark back with [`FoldState::stop_following`]: until then
     /// the document keeps every change for it.
     #[must_use = "a following state keeps every change of the document until `stop_following`"]

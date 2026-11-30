@@ -48,4 +48,7 @@ pub enum EditError {
         /// Where the later change ends.
         second_end: Pos,
     },
+    /// The document is read-only (a diff pane): its text does not change.
+    #[error("the document is read-only")]
+    ReadOnly,
 }

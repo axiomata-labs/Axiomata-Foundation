@@ -15,7 +15,8 @@ pub enum GutterMode {
 }
 
 /// The label for line `line` (zero-based) with the cursor on `cursor_line`. `hidden` lines folded away between the
-/// two do not count: a relative number is what `j`/`k` take to get there.
+/// two do not count: a relative number is what `j`/`k` take to get there. A document with decorations (a diff pane)
+/// labels its gutter through [`super::Decorations::gutter_label`] instead.
 #[must_use]
 pub fn line_label(line: usize, cursor_line: usize, mode: GutterMode, hidden: usize) -> String {
     match mode {

@@ -5,7 +5,9 @@
 //! ([`text_changes`], [`apply_text_edits`] over the line [`diff`]), snippets and their tab stops ([`snippet`]), and an
 //! agent's trail ([`trail_of`]) (step 2); the text as rows on screen ([`layout`]: wrapping, the rows of a view and
 //! where things are on them, sticky scroll, line numbers, the minimap, indentation guides and the cursor's glide) and
-//! folding ([`fold`]) (step 3, L1–L10). No UI: Lohe draws it on Schimmer.
+//! folding ([`fold`]) (step 3, L1–L10); the diff view ([`diff`]: hunks, word marks, folded gaps, unified and split
+//! panes as read-only documents with their [`layout::LineDecoration`]s, and one open [`DiffView`]) (step 4, D1–D13).
+//! No UI: Lohe draws it on Schimmer.
 //!
 //! It is a port of the editor engine in Axiomata-OS (`apps/axiomata/src/editor/`), case by case, with three changes
 //! the move to Rust brings:
@@ -43,13 +45,14 @@ pub use detect::{
     FileShape, Indent, IndentKind, LineEnding, body_for_store, detect_indent, detect_shape,
 };
 pub use detect::{join_for_save, split_lines};
+pub use diff::{DiffLayout, DiffModel, DiffSource, DiffView};
 pub use document::{
     Change, Document, EditKind, Follower, MERGE_WINDOW, Millis, TextChange, end_after,
 };
 pub use error::EditError;
 pub use fold::{FoldRange, FoldRanges, FoldState};
 pub use language::{is_markdown, line_comment_for};
-pub use layout::{Rows, VisualLayout, WrapOptions};
+pub use layout::{Decorations, LineDecoration, Rows, VisualLayout, WrapOptions};
 pub use position::{Pos, Range, Selection};
 pub use rope::{Replaced, Rope};
 pub use snippet::SnippetSession;

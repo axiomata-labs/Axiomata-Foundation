@@ -185,6 +185,23 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether the command changes the text — what a read-only document (a diff pane) refuses, and what its surface
+    /// need not offer. Moving, selecting and the cursors' own commands do not.
+    #[must_use]
+    pub const fn edits(&self) -> bool {
+        !matches!(
+            self,
+            Self::Move { .. }
+                | Self::SelectAll
+                | Self::SelectLine
+                | Self::AddCursorVertical(_)
+                | Self::AddNextOccurrence
+                | Self::RemoveLastCursor
+                | Self::SelectAllOccurrences
+                | Self::SingleCursor
+        )
+    }
+
     /// Typing `text`.
     #[must_use]
     pub fn insert(text: &str) -> Self {
@@ -219,8 +236,12 @@ fn is_line_command(cmd: &Command) -> bool {
 ///
 /// # Errors
 /// Only when the command names a place the text does not have, which the commands avoid by clamping; with several
-/// cursors the run stops at the first one (`docs/plans/rust-core.md` S5).
+/// cursors the run stops at the first one (`docs/plans/rust-core.md` S5). [`EditError::ReadOnly`] for a command that
+/// [`Command::edits`] on a read-only document (D9).
 pub fn run(doc: &mut Document, cmd: &Command, ctx: &CommandContext<'_>) -> Result<(), EditError> {
+    if doc.is_read_only() && cmd.edits() {
+        return Err(EditError::ReadOnly);
+    }
     match cmd {
         Command::AddCursorVertical(dir) => {
             add_cursor_vertical(doc, *dir, ctx.tab_size);
