@@ -67,5 +67,25 @@ unicode-segmentation = "1.13"
 unicode-width = "0.2"
 # `axiomata-editor`'s random tests against a plain line store; a failure shrinks to the shortest edit list showing it.
 proptest = "1"
+# `axiomata-editor`'s syntax trees (`rust-core.md` Y2): tree-sitter as Glut has it, and the grammars of the
+# languages the editor colours, built from C into the program — nothing is loaded at run time.
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-lua = "0.5"
+tree-sitter-md = "0.5"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-sequel = "0.3"
+tree-sitter-svelte-ng = "1.0"
+tree-sitter-swift = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-yaml = "0.7"
 # TypeScript types the Axiomata app generates from the Rust ones (feature `ts` of a crate), as Axiomata-OS pins it.
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "no-serde-warnings"] }

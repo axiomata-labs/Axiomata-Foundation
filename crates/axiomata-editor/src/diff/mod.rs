@@ -11,6 +11,7 @@
 //! Nothing here is a sentence: notes, fold labels and buttons are codes ([`crate::layout::Label`],
 //! [`crate::layout::LineAction`]) the surface puts into words (D3).
 
+mod highlight;
 mod hunks;
 mod model;
 mod myers;
@@ -18,6 +19,7 @@ mod pane;
 mod view;
 mod words;
 
+pub use highlight::{DiffSides, diff_spans};
 pub use hunks::{
     DEFAULT_CONTEXT, DiffLine, Hunk, HunkRange, LineKind, hunks_from_texts, parse_hunk_header,
 };

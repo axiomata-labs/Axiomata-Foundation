@@ -1,12 +1,13 @@
 //! How fast the text core is on large files (rust-core.md R5, S6, L3): opening, typing, undoing, one very long line,
 //! a formatter's run over a large file (the line diff, applying its changes, the trail), the rows of a large file, and
-//! the diff view of one (D6).
+//! the diff view of one (D6), and its syntax colours, outline and folds (Y5).
 //!
 //! `cargo run --release -p axiomata-editor --example bench [-- FILE…]` measures generated texts and, if given, real
 //! files. Every number is the median of a few runs, in milliseconds, or in microseconds for one keystroke.
 
 use std::time::{Duration, Instant};
 
+use axiomata_editor::syntax::{Highlighter, SpanOptions};
 use axiomata_editor::{
     Change, Document, EditKind, Indent, IndentKind, Millis, Pos, Range, Selection,
 };
@@ -280,6 +281,78 @@ fn measure_layout(name: &str, text: &str, wrap: bool) {
     );
 }
 
+/// About `lines` lines of Rust: documented functions with a little of everything a highlighter colours.
+fn rust_source(lines: usize) -> String {
+    (0..lines.div_ceil(6))
+        .map(|i| {
+            format!(
+                concat!(
+                    "/// Item {i}, äöü 🙂.\n",
+                    "pub fn item_{i}(a: u32, b: &str) -> Result<u32, String> {{\n",
+                    "    let s = format!(\"{{b}} {{}}\", a + {i});\n",
+                    "    if s.len() > 10 {{ Ok(a * 2) }} else {{ Err(s) }}\n",
+                    "}}\n",
+                ),
+                i = i
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Opens `text` as Rust, then types `KEYS / 10` characters at random lines, asking each time for the colours of a
+/// screen of 60 lines around the cursor (with brackets), as an editor does per frame; and the outline and folds of
+/// the whole file.
+fn measure_syntax(name: &str, text: &str) {
+    let options = SpanOptions { brackets: true };
+    let keys = KEYS / 10;
+    let (mut first, mut per_key, mut page, mut whole) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for run in 0..RUNS {
+        let mut doc = Document::new(text, FALLBACK);
+        let lines = doc.rope().line_count();
+        let t = Instant::now();
+        let mut h = Highlighter::follow("rust", &mut doc).expect("rust has a grammar");
+        let _ = h.spans(0, 59, options);
+        first.push(t.elapsed());
+
+        let t = Instant::now();
+        let _ = h.spans(lines / 2, lines / 2 + 59, options);
+        page.push(t.elapsed());
+
+        let t = Instant::now();
+        let symbols = h.outline().len();
+        let folds = h.fold_ranges().len();
+        whole.push(t.elapsed());
+        assert!(symbols > 0 && folds > 0);
+
+        let mut rnd = Lcg(run as u64 + 1);
+        let mut spent = Duration::ZERO;
+        for k in 0..keys {
+            if k % 20 == 0 {
+                // At the end of `let s`: the name grows, the text stays valid Rust.
+                let line = (rnd.below(lines / 6) * 6 + 2).min(lines - 1);
+                doc.set_selection(Selection::cursor(Pos::new(line, 9)), false);
+            }
+            type_char(&mut doc, "x", k as u64 * 100);
+            let t = Instant::now();
+            h.update(&mut doc);
+            let line = doc.selection().head.line;
+            let _ = h.spans(line.saturating_sub(30), line + 29, options);
+            spent += t.elapsed();
+        }
+        per_key.push(spent / u32::try_from(keys).unwrap_or(1));
+        h.close(&mut doc);
+    }
+    println!(
+        "{name:<34} first parse + page {:>10}   page {:>10}   per key {:>10}   outline + folds {:>10}",
+        ms(median(first)),
+        ms(median(page)),
+        ms(median(per_key)),
+        ms(median(whole)),
+    );
+}
+
 fn numbered(lines: usize) -> String {
     (0..lines)
         .map(|i| format!("    let value_{i} = compute(\"line {i}\", äöü, 🙂);"))
@@ -310,6 +383,12 @@ fn main() {
     // Plain ASCII wraps without Unicode segmentation.
     let ascii = numbered(400_000).replace("äöü, 🙂", "aou, :)");
     measure_layout("layout 400000 ASCII lines", &ascii, true);
+    for lines in [10_000, 100_000] {
+        measure_syntax(
+            &format!("syntax {lines} lines of Rust"),
+            &rust_source(lines),
+        );
+    }
     for path in std::env::args().skip(1) {
         match std::fs::read_to_string(&path) {
             Ok(text) => measure(&path, &text),
