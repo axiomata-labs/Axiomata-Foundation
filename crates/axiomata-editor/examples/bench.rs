@@ -1,12 +1,16 @@
 //! How fast the text core is on large files (rust-core.md R5, S6, L3): opening, typing, undoing, one very long line,
 //! a formatter's run over a large file (the line diff, applying its changes, the trail), the rows of a large file, and
-//! the diff view of one (D6), and its syntax colours, outline and folds (Y5).
+//! the diff view of one (D6), its syntax colours, outline and folds (Y5), and searching it (Z8).
 //!
 //! `cargo run --release -p axiomata-editor --example bench [-- FILE…]` measures generated texts and, if given, real
-//! files. Every number is the median of a few runs, in milliseconds, or in microseconds for one keystroke.
+//! files; `-- --search` measures the search alone. Every number is the median of a few runs, in milliseconds, or in
+//! microseconds for one keystroke.
 
 use std::time::{Duration, Instant};
 
+use axiomata_editor::search::{
+    CaseMode, FindMode, FindModel, MAX_REPORTED, all_matches, compile_pattern,
+};
 use axiomata_editor::syntax::{Highlighter, SpanOptions};
 use axiomata_editor::{
     Change, Document, EditKind, Indent, IndentKind, Millis, Pos, Range, Selection,
@@ -353,6 +357,68 @@ fn measure_syntax(name: &str, text: &str) {
     );
 }
 
+/// Every match of a few patterns in `text` — a plain word, a regular expression, whole words (lookaround), a
+/// lookbehind and a backreference — and the find bar replacing every match of a word in one step.
+fn measure_search(name: &str, text: &str) {
+    let patterns = [
+        ("word", "compute"),
+        ("regex", r"value_\d+"),
+        ("whole word", r"\<äöü\>"),
+        ("lookbehind", r"(?<=let )value_\d+"),
+        ("backreference", r"(\d)\1"),
+    ];
+    for (label, source) in patterns {
+        let pattern = compile_pattern(source, CaseMode::Smart).expect("the pattern compiles");
+        let mut count = 0;
+        let times = (0..RUNS)
+            .map(|_| {
+                let t = Instant::now();
+                count = all_matches(text, &pattern, MAX_REPORTED).map_or(0, |m| m.count);
+                t.elapsed()
+            })
+            .collect();
+        println!(
+            "{name:<22} find {label:<14} {:>10}   {count} matches",
+            ms(median(times))
+        );
+    }
+    let times = (0..RUNS)
+        .map(|_| {
+            let mut doc = Document::new(text, FALLBACK);
+            let mut model = FindModel::new();
+            let _ = model.set_query(&mut doc, FindMode::Normal, "compute");
+            "evaluate".clone_into(&mut model.replacement);
+            let t = Instant::now();
+            let _ = model.replace_all(&mut doc, FindMode::Normal, Millis(0));
+            t.elapsed()
+        })
+        .collect();
+    println!("{name:<22} replace all         {:>10}", ms(median(times)));
+}
+
+/// How long the engine takes on patterns that backtrack: one it gives up on (a backreference over a run of `a`), and
+/// one it never gives up on because every start position stays under the limit (lookbehind + nested repetition).
+fn measure_backtracking() {
+    for (label, source, length) in [
+        ("gives up", r"(a|aa)+\1c", 100_000),
+        ("quadratic", r"(?<!x)(a+)+c", 10_000),
+        ("quadratic", r"(?<!x)(a+)+c", 100_000),
+    ] {
+        let pattern = compile_pattern(source, CaseMode::Smart).expect("the pattern compiles");
+        let line = format!("{}b", "a".repeat(length));
+        let t = Instant::now();
+        let verdict = if all_matches(&line, &pattern, MAX_REPORTED).is_ok() {
+            "finished"
+        } else {
+            "too expensive"
+        };
+        println!(
+            "backtracking {label:<10} {length:>7} chars {:>12}   {verdict}  ({source})",
+            ms(t.elapsed())
+        );
+    }
+}
+
 fn numbered(lines: usize) -> String {
     (0..lines)
         .map(|i| format!("    let value_{i} = compute(\"line {i}\", äöü, 🙂);"))
@@ -361,6 +427,13 @@ fn numbered(lines: usize) -> String {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--search") {
+        for lines in [10_000, 100_000] {
+            measure_search(&format!("search {lines} lines"), &numbered(lines));
+        }
+        measure_backtracking();
+        return;
+    }
     for lines in [10_000, 100_000, 400_000] {
         let text = numbered(lines);
         measure(&format!("{lines} lines, {} KB", text.len() / 1000), &text);

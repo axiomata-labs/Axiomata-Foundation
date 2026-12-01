@@ -10,6 +10,8 @@ description = "The text core of a code editor: a rope of lines, positions in UTF
 thiserror.workspace = true
 # The word characters (`\p{L}\p{N}\p{M}_`) of a word motion, exactly as the editor in Axiomata-OS has them.
 regex.workspace = true
+# The find bar's and Vi's patterns, with backreferences and lookaround (`rust-core.md` Z2).
+fancy-regex.workspace = true
 # Language server messages are JSON (`rust-core.md` P2).
 serde_json.workspace = true
 # Syntax trees and the grammars of the languages the editor colours (`rust-core.md` Y2).

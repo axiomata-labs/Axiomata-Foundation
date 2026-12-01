@@ -9,7 +9,9 @@
 //! panes as read-only documents with their [`layout::LineDecoration`]s, and one open [`DiffView`]) (step 4, D1–D13);
 //! a language server client without input or output of its own ([`lsp`]) (step 5, P1–P14); syntax trees that follow
 //! the text, with colours, outline, the folds of the tree and the text objects function, class and argument
-//! ([`syntax`], the grammars built in) (step 6, Y1–Y10). No UI: Lohe draws it on Schimmer.
+//! ([`syntax`], the grammars built in) (step 6, Y1–Y10); the find bar and Vi's search ([`search`]: one pattern
+//! language, replacement templates, every match of a text, jumping, and the find bar's model) (step 7, Z1–Z9). No UI:
+//! Lohe draws it on Schimmer.
 //!
 //! It is a port of the editor engine in Axiomata-OS (`apps/axiomata/src/editor/`), case by case, with three changes
 //! the move to Rust brings:
@@ -36,6 +38,7 @@ pub mod lsp;
 pub mod multicursor;
 mod position;
 mod rope;
+pub mod search;
 pub mod snippet;
 pub mod syntax;
 #[cfg(test)]

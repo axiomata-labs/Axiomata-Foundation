@@ -725,6 +725,12 @@ impl Document {
         self.log.unfollow(follower.id);
     }
 
+    /// Whether any follower holds a bookmark, for tests that check one was given back.
+    #[cfg(test)]
+    pub(crate) fn is_followed(&self) -> bool {
+        self.log.is_followed()
+    }
+
     /// The text replaced as a whole by `body`, and that replacement as a syntax tree reads it.
     fn whole_text_replaced(&self, body: &str) -> (Rope, TextChange) {
         let rope = Rope::new(body);

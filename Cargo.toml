@@ -18,6 +18,9 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 ignore = "0.4"
 regex = "1"
+# The editor's find bar and Vi search: backreferences and lookaround over `regex`, with a backtracking limit
+# (Axiomata-OS `docs/plans/rust-core.md` Z2).
+fancy-regex = "0.20"
 globset = "0.4"
 # Encodes an image's raw bytes for `workspace::read_image` (inlined into the
 # Markdown viewer as a `data:` URI — see that function's doc comment for why
