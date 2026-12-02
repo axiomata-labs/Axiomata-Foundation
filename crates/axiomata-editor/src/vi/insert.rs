@@ -139,10 +139,7 @@ impl ViMachine {
             return;
         }
         self.break_repeat();
-        if doc.in_undo_group() {
-            doc.end_undo_group();
-        }
-        doc.begin_undo_group(None);
+        self.restart_step(doc);
     }
 
     /// One key, while a session is running.
@@ -174,7 +171,7 @@ impl ViMachine {
             self.finish_insert(run, false);
             return;
         }
-        if Self::insert_move(run, key) {
+        if self.insert_move(run, key) {
             self.break_repeat();
             return;
         }
@@ -194,7 +191,7 @@ impl ViMachine {
     }
 
     /// Arrow keys and Mac cursor commands: they move, and break repetition (as in Vim).
-    fn insert_move(run: &mut Run<'_, '_>, key: &ViKey) -> bool {
+    fn insert_move(&self, run: &mut Run<'_, '_>, key: &ViKey) -> bool {
         let command = match (insert_arrow(key), key) {
             (Some(motion), _) => Command::Move {
                 motion,
@@ -206,10 +203,7 @@ impl ViMachine {
         let ctx = run.env.ctx.cmd;
         let _ = run_command(run.doc, &command, &ctx);
         // A cursor move inside a session starts a new undo step, as in Vim.
-        if run.doc.in_undo_group() {
-            run.doc.end_undo_group();
-        }
-        run.doc.begin_undo_group(None);
+        self.restart_step(run.doc);
         true
     }
 
@@ -427,9 +421,7 @@ impl ViMachine {
         self.mode = ViMode::Normal;
         // Whether for good (Esc) or for one command (Ctrl-o), what was typed so far is one undo step; the one command
         // and what follows it are steps of their own.
-        if run.doc.in_undo_group() {
-            run.doc.end_undo_group();
-        }
+        self.end_step(run.doc);
         let current = line(run.doc.rope(), at.line);
         let target = if to_normal && at.col > 0 {
             Pos::new(at.line, prev_grapheme(current, at.col))

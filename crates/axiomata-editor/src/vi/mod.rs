@@ -8,10 +8,16 @@
 //! The machine takes its context with every key and answers with effects (W3); the clipboard answers at once (W2), so
 //! nothing waits. Columns are bytes and steps are graphemes, as everywhere in the editor.
 
+pub mod cmdline;
+mod cmdmode;
+pub mod confirm;
+pub mod ex;
+pub mod global;
 mod insert;
 pub mod keys;
 mod machine;
 pub mod marks;
+pub mod message;
 pub mod motions;
 pub mod ops;
 pub mod options;
@@ -22,11 +28,15 @@ pub mod registers;
 pub mod scan;
 pub mod scroll;
 pub mod shared;
+pub mod substitute;
 pub mod textobjects;
 
 #[cfg(test)]
 mod tests;
 
+pub use cmdline::{CmdlineKind, CommandLine};
+pub use cmdmode::{CmdlineStatus, SearchHighlights};
+pub use ex::{ExCommand, LineRange, complete_ex, ex_command_names, parse_ex};
 pub use keys::{Special, ViKey, keys_to_text, parse_keys};
 pub use machine::{
     CursorShape, FoldAction, LocationKind, MAX_PUT_BYTES, MAX_REPLAYED_KEYS, ViEffect, ViEnv,

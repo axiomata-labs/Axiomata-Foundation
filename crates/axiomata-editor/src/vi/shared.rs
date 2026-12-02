@@ -44,6 +44,8 @@ pub struct SearchMemory {
     pub replacement: String,
     /// The last `:` line run, for `@:` and `":`.
     pub last_ex: Option<String>,
+    /// The last `:s`, for `:s`, `&` and `:&&`.
+    pub substitute: Option<super::substitute::SubstituteSpec>,
     command_history: Vec<String>,
     search_history: Vec<String>,
 }
@@ -55,6 +57,7 @@ impl Default for SearchMemory {
             highlight: true,
             replacement: String::new(),
             last_ex: None,
+            substitute: None,
             command_history: Vec::new(),
             search_history: Vec::new(),
         }

@@ -70,8 +70,8 @@ impl ViMachine {
             return;
         };
         if name == ':' {
-            // `@:` repeats the last command line: step 8b.
-            run.bell();
+            run.env.shared.last_macro = Some(':');
+            self.repeat_ex(run, count);
             return;
         }
         let Some(content) = run.register(name) else {

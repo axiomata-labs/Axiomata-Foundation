@@ -3,7 +3,10 @@
 //! notation, and the text after.
 
 mod around;
+mod cmdline;
+mod cmdmode;
 mod folds;
+mod guarded;
 mod insert;
 mod machine;
 mod marks;
@@ -13,6 +16,7 @@ mod props;
 mod readonly;
 mod registers;
 mod review;
+mod substitute;
 
 use std::cell::RefCell;
 use std::rc::Rc;

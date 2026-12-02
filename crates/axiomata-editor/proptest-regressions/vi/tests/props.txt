@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc b9a381dc24185f34881e0d38a33f5c98286b5ceffd937e40a0be66e8114d7788 # shrinks to text = "", keys = ["v", "cw", "<C-o>", "cw"]
+cc 9af27ef827f99277235fcd475c12f4942c63993589006a71ae0e05ba9a3f0205 # shrinks to text = "", keys = [":v/b/normal Ax<CR>", "h"]

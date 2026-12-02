@@ -6,6 +6,7 @@ use crate::document::{Change, EditKind};
 use crate::position::{Pos, Range, Selection};
 use crate::text::{leading_whitespace, next_grapheme, prev_grapheme};
 
+use super::super::cmdline::CmdlineKind;
 use super::super::keys::{Special, ViKey};
 use super::super::motions::shown;
 use super::super::ops::{
@@ -252,8 +253,14 @@ impl ViMachine {
                 let at = Self::cursor(run);
                 self.set_mark(run, ch.unwrap_or(' '), at);
             }
-            // Matches of the last search come with step 8b.
-            "gn" | "gN" => run.bell(),
+            "gn" | "gN" => self.select_match(run, name == "gN"),
+            ":" => {
+                let initial = cmd
+                    .count
+                    .map_or_else(String::new, |n| format!(".,.+{}", n.saturating_sub(1)));
+                self.open_cmdline(run, CmdlineKind::Ex, &initial, None);
+            }
+            "&" => self.repeat_substitute(run),
             _ => return false,
         }
         true
@@ -286,8 +293,6 @@ impl ViMachine {
             "ZZ" | "ZQ" if run.env.read_only => return false,
             "ZZ" => ViEffect::SaveQuit,
             "ZQ" => ViEffect::Quit { force: true },
-            // The command line (`:`, `&`) comes with step 8b.
-            ":" | "&" => ViEffect::Bell,
             _ => return false,
         };
         run.effect(effect);

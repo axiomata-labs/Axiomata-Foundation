@@ -485,6 +485,30 @@ fn measure_vi(name: &str, text: &str) {
         us(median(per_key)),
         ms(median(macro_run)),
     );
+    // The command line: every line substituted, then every other line deleted by :g.
+    let (mut substitute, mut global) = (Vec::new(), Vec::new());
+    for _ in 0..RUNS {
+        let mut doc = Document::new(text, FALLBACK);
+        let mut shared = ViShared::new(false);
+        let mut machine = ViMachine::new(&mut doc);
+        let t = Instant::now();
+        vi_keys(
+            &mut machine,
+            &mut doc,
+            &mut shared,
+            ":%s/compute/evaluate/g<CR>",
+        );
+        substitute.push(t.elapsed());
+        let t = Instant::now();
+        vi_keys(&mut machine, &mut doc, &mut shared, ":g/[02468]\\\"/d<CR>");
+        global.push(t.elapsed());
+        machine.close(&mut doc);
+    }
+    println!(
+        "{name:<34} :%s/…/…/g {:>10}   :g/…/d (half the lines) {:>10}",
+        ms(median(substitute)),
+        ms(median(global)),
+    );
 }
 
 fn main() {

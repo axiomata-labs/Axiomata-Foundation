@@ -25,9 +25,12 @@ use crate::document::{Document, Follower};
 use crate::position::{Pos, Range, Selection};
 use crate::syntax::Highlighter;
 
+use super::cmdline::CmdlineKind;
+use super::cmdmode::{CmdlineStatus, CommandMode};
 use super::insert::InsertSession;
 use super::keys::{ViKey, keys_to_text, parse_keys};
 use super::marks::Marks;
+use super::message::ViMessage;
 use super::motions::{
     MotionResult, MotionSpec, MotionState, ViContext, is_linewise_motion, landing, motion,
 };
@@ -252,6 +255,10 @@ pub struct ViStatus {
     pub pending: String,
     /// The register a macro is being recorded into.
     pub recording: Option<char>,
+    /// The command line, while it is open.
+    pub cmdline: Option<CmdlineStatus>,
+    /// The last message, shown until the next key.
+    pub message: Option<ViMessage>,
 }
 
 /// One feed's working set: the document, the environment and the effects gathered so far.
@@ -259,14 +266,17 @@ pub(in crate::vi) struct Run<'r, 'e> {
     pub(in crate::vi) doc: &'r mut Document,
     pub(in crate::vi) env: &'r mut ViEnv<'e>,
     pub(in crate::vi) effects: Vec<ViEffect>,
+    /// An effect since the replayed key began ends what `.` or a macro replays.
+    pub(in crate::vi) stop_replay: bool,
 }
 
 impl Run<'_, '_> {
     pub(in crate::vi) fn bell(&mut self) {
-        self.effects.push(ViEffect::Bell);
+        self.effect(ViEffect::Bell);
     }
 
     pub(in crate::vi) fn effect(&mut self, effect: ViEffect) {
+        self.stop_replay |= effect.ends_replay();
         self.effects.push(effect);
     }
 
@@ -315,7 +325,7 @@ impl Run<'_, '_> {
 
 /// A key waiting in the queue, and whether it is replayed (`.`, a macro) rather than typed.
 #[derive(Debug, Clone)]
-struct Queued {
+pub(in crate::vi) struct Queued {
     key: ViKey,
     replay: bool,
 }
@@ -376,6 +386,10 @@ pub struct ViMachine {
     pub(in crate::vi) insert: Option<InsertSession>,
     /// `<C-r>` in Insert mode waits for a register name.
     pub(in crate::vi) ctrl_r: bool,
+    /// The command line and `:s///c`.
+    pub(in crate::vi) cmd: CommandMode,
+    /// The last message (`E486: Pattern not found`), shown until the next key.
+    pub(in crate::vi) message: Option<ViMessage>,
 }
 
 impl ViMachine {
@@ -399,6 +413,8 @@ impl ViMachine {
             recording: None,
             insert: None,
             ctrl_r: false,
+            cmd: CommandMode::default(),
+            message: None,
         }
     }
 
@@ -421,6 +437,7 @@ impl ViMachine {
             doc,
             env,
             effects: Vec::new(),
+            stop_replay: false,
         };
         self.drain(&mut run);
         ViOutput {
@@ -463,14 +480,24 @@ impl ViMachine {
             } else if let Some(recording) = &mut self.recording {
                 recording.keys.push(next.key.clone());
             }
-            let seen = run.effects.len();
+            run.stop_replay = false;
             self.step(run, next.key);
             // A failure, or a change of file, ends what `.` or a macro was replaying (Vim: an error aborts a
             // macro); keys typed after it stay.
-            if next.replay && run.effects[seen..].iter().any(ViEffect::ends_replay) {
+            if next.replay && run.stop_replay {
                 self.drop_replay();
             }
         }
+    }
+
+    /// The queue, left empty for keys run inside (`:normal`).
+    pub(in crate::vi) fn take_queue(&mut self) -> VecDeque<Queued> {
+        std::mem::take(&mut self.queue)
+    }
+
+    /// The queue `take_queue` took, back behind whatever is still queued.
+    pub(in crate::vi) fn restore_queue(&mut self, outer: VecDeque<Queued>) {
+        self.queue.extend(outer);
     }
 
     /// Throws away the replayed keys still queued.
@@ -478,7 +505,33 @@ impl ViMachine {
         self.queue.retain(|queued| !queued.replay);
     }
 
-    fn step(&mut self, run: &mut Run<'_, '_>, key: ViKey) {
+    /// Runs the replayed keys at the front of the queue now (`:normal`'s `.` and `@q`), within the budget.
+    pub(in crate::vi) fn drain_replay(&mut self, run: &mut Run<'_, '_>) {
+        let mut replayed = 0usize;
+        while self.queue.front().is_some_and(|q| q.replay) {
+            let Some(next) = self.queue.pop_front() else {
+                break;
+            };
+            replayed += 1;
+            if replayed > MAX_REPLAYED_KEYS {
+                self.drop_replay();
+                run.bell();
+                return;
+            }
+            run.stop_replay = false;
+            self.step(run, next.key);
+            if run.stop_replay {
+                self.drop_replay();
+            }
+        }
+    }
+
+    pub(in crate::vi) fn step(&mut self, run: &mut Run<'_, '_>, key: ViKey) {
+        self.message = None;
+        if self.cmd.is_active() {
+            self.cmdline_key(run, &key);
+            return;
+        }
         if self.mode.is_inserting() {
             self.insert_key(run, &key);
             return;
@@ -536,6 +589,8 @@ impl ViMachine {
             mode: self.mode,
             pending: keys_to_text(&self.pending),
             recording: self.recording.as_ref().map(|r| r.register),
+            cmdline: self.cmdline_status(),
+            message: self.message.clone(),
         }
     }
 
@@ -649,14 +704,18 @@ impl ViMachine {
     }
 
     /// Whether the command waits for a pattern typed on the command line (`/`, `?`, `d/`): the command line's.
-    fn waits_for_search(cmd: &Parsed) -> bool {
+    fn waits_for_search(cmd: &Parsed) -> Option<CmdlineKind> {
         match cmd.body {
             Body::Motion { name, .. }
             | Body::Operator {
                 target: Target::Motion { name, .. },
                 ..
-            } => name == "/" || name == "?",
-            _ => false,
+            } => match name {
+                "/" => Some(CmdlineKind::Forward),
+                "?" => Some(CmdlineKind::Backward),
+                _ => None,
+            },
+            Body::Operator { .. } | Body::Command { .. } => None,
         }
     }
 
@@ -678,10 +737,14 @@ impl ViMachine {
         }
     }
 
-    fn execute(&mut self, run: &mut Run<'_, '_>, cmd: &Parsed) {
-        if Self::waits_for_search(cmd) {
-            // The command line comes with step 8b.
-            run.bell();
+    pub(in crate::vi) fn execute(&mut self, run: &mut Run<'_, '_>, cmd: &Parsed) {
+        if let Some(kind) = Self::waits_for_search(cmd) {
+            // `/`, `?`, `d/` …: the command runs once its pattern is typed.
+            if Self::is_change(cmd) && run.env.read_only {
+                run.bell();
+                return;
+            }
+            self.open_cmdline(run, kind, "", Some(cmd.clone()));
             return;
         }
         if self.is_visual() {
@@ -697,13 +760,15 @@ impl ViMachine {
             self.begin_change(run, cmd, None);
         }
         self.execute_normal(run, cmd);
+        // `:` opened the command line: Ctrl-o's way back to Insert waits until it closes.
+        if self.cmd.is_active() {
+            return;
+        }
         if !self.mode.is_inserting() {
             if change {
                 self.finish_change(run);
             }
-            if run.doc.in_undo_group() {
-                run.doc.end_undo_group();
-            }
+            self.end_step(run.doc);
             self.after_command(run);
         }
     }
@@ -775,9 +840,10 @@ impl ViMachine {
         count: Option<usize>,
         from: Pos,
     ) -> Option<MotionResult> {
-        if matches!(spec.name, "n" | "N" | "*" | "#") {
-            // Searching comes with step 8b.
-            return None;
+        match spec.name {
+            "n" | "N" => return self.search_motion(run, spec.name == "N", count, from),
+            "*" | "#" => return self.star_motion(run, spec.name == "#", count, from),
+            _ => {}
         }
         if matches!(spec.name, "f" | "F" | "t" | "T")
             && let (Some(kind), Some(ch)) = (spec.name.chars().next(), spec.ch)
@@ -830,5 +896,26 @@ impl ViMachine {
         let column = crate::text::display_column(super::scan::line(rope, from.line), from.col, tab);
         let col = crate::text::col_for_display_column(super::scan::line(rope, target), column, tab);
         Pos::new(target, col)
+    }
+}
+
+impl ViMachine {
+    /// Closes the undo step a command or an Insert session made — unless a loop over lines (`:g`, a ranged
+    /// `:normal`) owns it, which makes everything it runs one step.
+    pub(in crate::vi) fn end_step(&self, doc: &mut Document) {
+        if self.cmd.looping == 0 && doc.in_undo_group() {
+            doc.end_undo_group();
+        }
+    }
+
+    /// Starts a new undo step inside an Insert session (an arrow key, a click) — not inside a loop's own step.
+    pub(in crate::vi) fn restart_step(&self, doc: &mut Document) {
+        if self.cmd.looping > 0 {
+            return;
+        }
+        if doc.in_undo_group() {
+            doc.end_undo_group();
+        }
+        doc.begin_undo_group(None);
     }
 }

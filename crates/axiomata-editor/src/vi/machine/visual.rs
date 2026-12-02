@@ -5,6 +5,7 @@ use crate::document::{Change, EditKind};
 use crate::position::{Pos, Range, Selection};
 use crate::text::display_column;
 
+use super::super::cmdline::CmdlineKind;
 use super::super::insert::BlockInsertPlan;
 use super::super::motions::MotionSpec;
 use super::super::ops::{
@@ -104,8 +105,8 @@ impl ViMachine {
         };
         if !handled {
             self.change_in_progress = None;
-            if run.doc.in_undo_group() && !self.mode.is_inserting() {
-                run.doc.end_undo_group();
+            if !self.mode.is_inserting() {
+                self.end_step(run.doc);
             }
             run.bell();
             return;
@@ -114,9 +115,7 @@ impl ViMachine {
             if writes {
                 self.finish_change(run);
             }
-            if run.doc.in_undo_group() {
-                run.doc.end_undo_group();
-            }
+            self.end_step(run.doc);
             // Visual mode entered with Ctrl-o from Insert: back to Insert once it ends.
             self.after_command(run);
         }
@@ -198,8 +197,7 @@ impl ViMachine {
                 self.set_cursor_raw(run, at);
             }
             "gv" => {}
-            // Matches of the last search come with step 8b.
-            "gn" | "gN" => run.bell(),
+            "gn" | "gN" => self.select_match(run, name == "gN"),
             _ => return false,
         }
         true
@@ -359,7 +357,9 @@ impl ViMachine {
             }
             // The command line comes with step 8b.
             ":" => {
-                run.bell();
+                self.exit_visual_for(run, &region);
+                self.reset_cursor(run);
+                self.open_cmdline(run, CmdlineKind::Ex, "'<,'>", None);
                 true
             }
             // Scrolling only: jumps and paging keys of Normal mode are not Visual commands.

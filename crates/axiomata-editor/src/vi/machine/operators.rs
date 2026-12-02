@@ -46,8 +46,13 @@ impl ViMachine {
                     last,
                 })
             }
-            // Matches of the last search come with step 8b.
-            Target::Match { .. } => None,
+            Target::Match { backward } => {
+                let m = self.match_at(run, from, backward)?;
+                Some(Region::Char {
+                    start: m.start,
+                    end: m.end,
+                })
+            }
             Target::Object { inner, name } => {
                 let obj = Self::object_at(run, from, name, inner, count.unwrap_or(1))?;
                 Some(if obj.linewise {
