@@ -46,6 +46,7 @@ mod testing;
 pub mod text;
 mod text_edits;
 mod trail;
+pub mod vi;
 
 pub use commands::{Command, CommandContext, completion_targets, run};
 pub use detect::{

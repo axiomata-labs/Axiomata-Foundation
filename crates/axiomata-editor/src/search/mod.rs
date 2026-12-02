@@ -1,6 +1,6 @@
 //! Search (Axiomata-OS `editor/search/` and the search of `editor/vi/search.ts`, `docs/plans/rust-core.md` E4 step 7,
 //! Z1–Z9): the pattern language the find bar and Vi share ([`pattern`]), replacement templates ([`replace`]), every
-//! match of a pattern in a text ([`matches`]), moving between matches and the marks of the lines on screen ([`jump`]),
+//! match of a pattern in a text ([`matches`](mod@matches)), moving between matches and the marks of the lines on screen ([`jump`]),
 //! and the find bar's model ([`FindModel`]).
 //!
 //! No worker and no time limit: the regex engine is `fancy-regex` (Z2), which runs a pattern without backreferences or

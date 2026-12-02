@@ -3,17 +3,19 @@
 //! the diff view of one (D6), its syntax colours, outline and folds (Y5), and searching it (Z8).
 //!
 //! `cargo run --release -p axiomata-editor --example bench [-- FILE…]` measures generated texts and, if given, real
-//! files; `-- --search` measures the search alone. Every number is the median of a few runs, in milliseconds, or in
-//! microseconds for one keystroke.
+//! files; `-- --search` measures the search alone, `-- --vi` Vi alone. Every number is the median of a few runs, in
+//! milliseconds, or in microseconds for one keystroke.
 
 use std::time::{Duration, Instant};
 
+use axiomata_editor::commands::UNWRAPPED;
 use axiomata_editor::search::{
     CaseMode, FindMode, FindModel, MAX_REPORTED, all_matches, compile_pattern,
 };
 use axiomata_editor::syntax::{Highlighter, SpanOptions};
+use axiomata_editor::vi::{ViContext, ViEnv, ViMachine, ViShared};
 use axiomata_editor::{
-    Change, Document, EditKind, Indent, IndentKind, Millis, Pos, Range, Selection,
+    Change, CommandContext, Document, EditKind, Indent, IndentKind, Millis, Pos, Range, Selection,
 };
 
 const FALLBACK: Indent = Indent {
@@ -426,7 +428,72 @@ fn numbered(lines: usize) -> String {
         .join("\n")
 }
 
+/// Runs Vi keys on `doc` (Vim notation), with registers of their own and no clipboard.
+fn vi_keys(machine: &mut ViMachine, doc: &mut Document, shared: &mut ViShared, notation: &str) {
+    let mut env = ViEnv {
+        ctx: ViContext {
+            cmd: CommandContext {
+                tab_size: 4,
+                layout: &UNWRAPPED,
+                page_rows: 40,
+                comment_prefix: Some("//"),
+                now: Millis(0),
+            },
+            viewport_top: 0,
+            viewport_bottom: 40,
+            folds: None,
+        },
+        shared,
+        clipboard: None,
+        syntax: None,
+        read_only: false,
+        file_name: "bench.rs",
+        file_key: None,
+    };
+    let _ = machine.feed_keys(doc, &mut env, notation);
+}
+
+/// Vi on a large file: `dd` and then `.` again and again, and a macro run over 1000 lines (W7).
+fn measure_vi(name: &str, text: &str) {
+    let (mut dot, mut per_key, mut macro_run) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..RUNS {
+        let mut doc = Document::new(text, FALLBACK);
+        let mut shared = ViShared::new(false);
+        let mut machine = ViMachine::new(&mut doc);
+        let t = Instant::now();
+        vi_keys(&mut machine, &mut doc, &mut shared, "dd");
+        for _ in 0..999 {
+            vi_keys(&mut machine, &mut doc, &mut shared, ".");
+        }
+        dot.push(t.elapsed());
+
+        let t = Instant::now();
+        for _ in 0..KEYS / 10 {
+            vi_keys(&mut machine, &mut doc, &mut shared, "w");
+        }
+        per_key.push(t.elapsed() / u32::try_from(KEYS / 10).unwrap_or(1));
+
+        vi_keys(&mut machine, &mut doc, &mut shared, "ggqqA;<Esc>jq");
+        let t = Instant::now();
+        vi_keys(&mut machine, &mut doc, &mut shared, "999@q");
+        macro_run.push(t.elapsed());
+        machine.close(&mut doc);
+    }
+    println!(
+        "{name:<34} dd + 999 × . {:>10}   per w {:>10}   macro × 999 lines {:>10}",
+        ms(median(dot)),
+        us(median(per_key)),
+        ms(median(macro_run)),
+    );
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--vi") {
+        for lines in [10_000, 100_000] {
+            measure_vi(&format!("vi {lines} lines"), &numbered(lines));
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--search") {
         for lines in [10_000, 100_000] {
             measure_search(&format!("search {lines} lines"), &numbered(lines));
