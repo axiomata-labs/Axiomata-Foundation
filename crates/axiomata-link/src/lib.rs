@@ -13,13 +13,21 @@
 //!   state by revision, and numbered streams; [`outbox::Outbox`] keeps a slow reader from piling up — only a topic's
 //!   newest state waits, and a stream that overflows is cut and told to start again ([`Down::Resync`]).
 //!
-//! What the calls, states and streams *are* is the app's: it names them in a [`Protocol`].
+//! What the calls, states and streams *are* is the app's: it names them in a [`Protocol`]. A crate that only names
+//! them (an app's message crate) takes this one without its default feature `io`: the shapes, no socket and no
+//! async runtime.
 
+#[cfg(feature = "io")]
 pub mod card;
+#[cfg(feature = "io")]
 pub mod client;
+#[cfg(feature = "io")]
 pub mod frame;
+#[cfg(feature = "io")]
 pub mod outbox;
+#[cfg(feature = "io")]
 pub mod peer;
+#[cfg(feature = "io")]
 pub mod server;
 
 use std::fmt::Debug;
