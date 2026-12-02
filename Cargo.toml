@@ -92,3 +92,11 @@ tree-sitter-typescript = "0.23"
 tree-sitter-yaml = "0.7"
 # TypeScript types the Axiomata app generates from the Rust ones (feature `ts` of a crate), as Axiomata-OS pins it.
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
+# `axiomata-link`: the messages between an app's service and its views, binary and self-describing (CBOR): the apps'
+# types carry tagged enums, flattened and skipped fields, which a format without field names cannot read (owner, L2).
+ciborium = "0.2"
+# `axiomata-link`: whose a folder is (`getuid`) and the other end of a Unix socket's audit token (`LOCAL_PEERTOKEN`).
+libc = "0.2"
+# `axiomata-link`: the other end's code signature (certificate, identifier, place on disk), as Lirvel checks it.
+security-framework = "3"
+core-foundation = "0.10"
