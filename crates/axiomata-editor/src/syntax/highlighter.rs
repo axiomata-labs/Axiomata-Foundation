@@ -75,6 +75,8 @@ pub struct Highlighter {
     follower: Option<Follower>,
     injected: HashMap<(&'static str, String), Arc<[Capture]>>,
     snippet_parser: Option<Parser>,
+    /// Readers parse a stale text first; off when another thread parses ([`Highlighter::parse_elsewhere`]).
+    parse_on_read: bool,
 }
 
 impl std::fmt::Debug for Highlighter {
@@ -105,7 +107,44 @@ impl Highlighter {
             follower: None,
             injected: HashMap::new(),
             snippet_parser: None,
+            parse_on_read: true,
         })
+    }
+
+    /// From now on another thread parses (Lohe L3d-11: a parse of a large file costs more than a frame): readers
+    /// take the tree as it is — edited along every change, so its places still fit the text — until
+    /// [`Highlighter::install`] brings a fresh one. Until the first, nothing is coloured.
+    pub fn parse_elsewhere(&mut self) {
+        self.parse_on_read = false;
+    }
+
+    /// A tree parsed elsewhere of the text at the revision it is now (the host edits it along the changes made since
+    /// the parse began, as it does with its own).
+    pub fn install(&mut self, tree: Tree) {
+        self.tree = Some(tree);
+        self.stale = false;
+    }
+
+    /// `changes` made to the text, now `rope` at `revision`: for a highlighter that follows no document (another
+    /// thread's). Edits the tree (cheap); the parse waits for a reader or [`Highlighter::parse`].
+    pub fn edit(&mut self, changes: &[TextChange], rope: Rope, revision: u64) {
+        if let Some(tree) = &mut self.tree {
+            for change in changes {
+                tree.edit(&input_edit(change));
+            }
+        }
+        if !changes.is_empty() {
+            self.stale = true;
+            self.rope = rope;
+        }
+        self.revision = revision;
+    }
+
+    /// Parses before reading, unless another thread does.
+    fn read_parse(&mut self) {
+        if self.parse_on_read {
+            self.parse();
+        }
     }
 
     /// A highlighter following `doc`, in `language`; `None` when the editor has no grammar for it (plain text).
@@ -150,16 +189,7 @@ impl Highlighter {
             return;
         };
         let changes = doc.changes_since(follower);
-        if let Some(tree) = &mut self.tree {
-            for change in &changes {
-                tree.edit(&input_edit(change));
-            }
-        }
-        if !changes.is_empty() {
-            self.stale = true;
-            self.rope = doc.rope().clone();
-        }
-        self.revision = doc.revision();
+        self.edit(&changes, doc.rope().clone(), doc.revision());
     }
 
     /// Parses the text if it changed since the last parse, reusing the old tree. Every reader calls it; a host that
@@ -183,13 +213,13 @@ impl Highlighter {
 
     /// The current tree, parsed if needed; `None` only if the parse failed.
     pub fn tree(&mut self) -> Option<&Tree> {
-        self.parse();
+        self.read_parse();
         self.tree.as_ref()
     }
 
     /// The spans of lines `first..=last`; lines past the end of the text have none.
     pub fn spans(&mut self, first: usize, last: usize, options: SpanOptions) -> LineSpans {
-        self.parse();
+        self.read_parse();
         let mut out = LineSpans {
             revision: self.revision,
             lines: Vec::new(),
@@ -240,7 +270,7 @@ impl Highlighter {
     /// The outline of the text (functions, types, modules …); empty when the parse failed. A Markdown file's outline
     /// comes from its headings instead ([`super::outline_from_markdown`]).
     pub fn outline(&mut self) -> Vec<OutlineSymbol> {
-        self.parse();
+        self.read_parse();
         self.tree
             .as_ref()
             .map_or_else(Vec::new, |tree| outline_from_tree(tree, &self.rope))
@@ -248,7 +278,7 @@ impl Highlighter {
 
     /// The ranges the tree folds, for [`crate::FoldRanges::set_block_ranges`].
     pub fn fold_ranges(&mut self) -> Vec<FoldRange> {
-        self.parse();
+        self.read_parse();
         self.tree
             .as_ref()
             .map_or_else(Vec::new, |tree| tree_fold_ranges(tree, &self.rope))
@@ -263,9 +293,16 @@ impl Highlighter {
         inner: bool,
         count: usize,
     ) -> Option<SyntaxObjectRange> {
-        self.parse();
+        self.read_parse();
         let tree = self.tree.as_ref()?;
         syntax_object(tree.root_node(), &self.rope, at, name, inner, count)
+    }
+}
+
+/// `tree` edited along `changes` made since it was parsed, so its places fit the text as it is now.
+pub fn edit_tree(tree: &mut Tree, changes: &[TextChange]) {
+    for change in changes {
+        tree.edit(&input_edit(change));
     }
 }
 
@@ -558,12 +595,12 @@ impl<'t> BracketDepths<'t> {
             }
             if Self::contains(node, start, end) {
                 let bracketed = is_bracketed(node);
-                if !self.cursor.goto_first_child() {
+                // Straight to the first child reaching past its start: tree-sitter skips the ones before in one call,
+                // where stepping sibling by sibling cost the file's thousands of top-level items each frame.
+                if self.cursor.goto_first_child_for_byte(start).is_none() {
                     break;
                 }
                 self.above.push(bracketed);
-                // Skip the children that end before it: each a step forward, never a walk from the root.
-                while self.cursor.node().end_byte() <= start && self.cursor.goto_next_sibling() {}
                 continue;
             }
             if node.end_byte() <= start && self.cursor.goto_next_sibling() {

@@ -10,14 +10,15 @@
 //! when another pane acted last — typing in one pane still merges into one undo step.
 
 use std::ops::{Range as Bytes, RangeInclusive};
+use std::time::Duration;
 
 use crate::commands::{self, ClipboardText, Command, CommandContext};
 use crate::document::{Document, Follower, Millis};
 use crate::error::EditError;
 use crate::fold::FoldState;
-use crate::layout::{GutterMode, Rows, VisualLayout, WrapOptions, gutter_digits, line_label};
+use crate::layout::{GutterMode, Rows, Run, VisualLayout, WrapOptions, gutter_digits, line_label};
 use crate::multicursor::map_pos;
-use crate::position::{Pos, Range, Selection};
+use crate::position::{Pos, Range, Selection, floor_char_boundary};
 use crate::syntax::paint::LineSpanList;
 use crate::syntax::{Highlighter, SpanOptions};
 use crate::text::{display_column, grapheme_count, word_at};
@@ -28,11 +29,14 @@ use super::frame::{
     row_stretches,
 };
 use super::keys::{Effect, KeyAction, KeyInput, key_action, typed};
+use super::syntax_thread::{SyntaxThread, SyntaxWaker};
 
 /// One file open in the process: its document, shared by every pane on it.
 pub struct OpenFile {
     doc: Document,
     highlighter: Option<Highlighter>,
+    /// The parse on a thread of its own, and its bookmark in the document's changes (L3d-11).
+    syntax: Option<(SyntaxThread, Follower)>,
     comment_prefix: Option<&'static str>,
     /// The pane whose cursors the document holds now.
     active: Option<u64>,
@@ -52,22 +56,87 @@ impl std::fmt::Debug for OpenFile {
     }
 }
 
+/// The most cells the view keeps between the cursor and the pane's left or right edge when it scrolls to show it.
+const REVEAL_ROOM: usize = 4;
+
+/// The longest a parse is waited for when a caller asks to wait ([`OpenFile::settle_syntax`]).
+const SETTLE_LIMIT: Duration = Duration::from_secs(10);
+
 impl OpenFile {
     /// The file `name` (a path or a file name: its extension and name pick the language) with `text`;
-    /// `indent_fallback` serves when the text shows no indentation of its own.
+    /// `indent_fallback` serves when the text shows no indentation of its own. Its syntax is parsed on a thread of
+    /// its own: until the first tree is there, the text shows uncoloured.
     #[must_use]
     pub fn new(name: &str, text: &str, indent_fallback: Indent) -> Self {
         let mut doc = Document::new(text, indent_fallback);
         let first_line = doc.rope().line(0).unwrap_or_default().to_owned();
-        let highlighter = detect_language(name, &first_line)
-            .and_then(|language| Highlighter::follow(language, &mut doc));
+        let language = detect_language(name, &first_line);
+        let mut highlighter = language.and_then(|language| Highlighter::follow(language, &mut doc));
+        // Without a thread (none could be started) the highlighter parses on reading, as before.
+        let syntax = highlighter.as_mut().and_then(|highlighter| {
+            let thread =
+                SyntaxThread::start(highlighter.language(), doc.rope().clone(), doc.revision())?;
+            highlighter.parse_elsewhere();
+            Some((thread, doc.follow()))
+        });
         Self {
             doc,
             highlighter,
+            syntax,
             comment_prefix: line_comment_for(name),
             active: None,
             next_pane: 0,
         }
+    }
+
+    /// Wakes `waker` (on the parse thread) whenever a new syntax tree is ready: the host then draws its panes again.
+    pub fn set_syntax_waker(&self, waker: SyntaxWaker) {
+        if let Some((thread, _)) = &self.syntax {
+            thread.set_waker(waker);
+        }
+    }
+
+    /// Whether a parse is on its way: the colours of what was typed last are still the old tree's.
+    #[must_use]
+    pub fn syntax_busy(&self) -> bool {
+        self.syntax
+            .as_ref()
+            .is_some_and(|(thread, _)| thread.busy())
+    }
+
+    /// Waits until the syntax tree fits the text as it is (at most ten seconds): for tests and measurements, never a
+    /// window.
+    pub fn settle_syntax(&mut self) {
+        let started = std::time::Instant::now();
+        self.sync_syntax(Duration::ZERO);
+        while self.syntax_busy() && started.elapsed() < SETTLE_LIMIT {
+            self.sync_syntax(Duration::from_millis(50));
+        }
+    }
+
+    /// Takes a tree the parse thread finished, if any, without waiting: whether one came — then the panes on the file
+    /// are worth drawing again. A host calls it while [`OpenFile::syntax_busy`], each frame or when woken.
+    pub fn poll_syntax(&mut self) -> bool {
+        self.sync_syntax(Duration::ZERO)
+    }
+
+    /// Sends the parse thread what changed and takes a tree it finished, if any; waits up to `wait` for one. Whether a
+    /// tree came.
+    fn sync_syntax(&mut self, wait: Duration) -> bool {
+        let (Some((thread, follower)), Some(highlighter)) =
+            (&mut self.syntax, &mut self.highlighter)
+        else {
+            return false;
+        };
+        // The pane's own tree follows the text first, so a tree that comes now replaces one at the same revision.
+        highlighter.update(&mut self.doc);
+        let changes = self.doc.changes_since(follower);
+        thread.send(self.doc.revision(), self.doc.rope().clone(), changes);
+        let Some(tree) = thread.take(wait) else {
+            return false;
+        };
+        highlighter.install(tree);
+        true
     }
 
     /// The document.
@@ -116,6 +185,9 @@ impl OpenFile {
             options,
             metrics: None,
             scroll: 0.0,
+            scroll_x: 0.0,
+            widest: 0,
+            ime_base: (0, 0),
             drag: None,
         }
     }
@@ -136,6 +208,10 @@ impl OpenFile {
     pub fn close(mut self) -> Document {
         if let Some(highlighter) = self.highlighter.take() {
             highlighter.close(&mut self.doc);
+        }
+        // The thread ends with its sender, once it is done with what it parses.
+        if let Some((_, follower)) = self.syntax.take() {
+            self.doc.unfollow(follower);
         }
         self.doc
     }
@@ -272,6 +348,12 @@ pub struct Pane {
     metrics: Option<Metrics>,
     /// How far the text is scrolled down, px.
     scroll: f32,
+    /// How far it is scrolled to the right, px; the frame moves by whole cells.
+    scroll_x: f32,
+    /// The widest row of the last frame, in cells: how far scrolling to the right goes.
+    widest: usize,
+    /// The line the input method's piece came from in the last frame, and where in it the piece began.
+    ime_base: (usize, usize),
     drag: Option<Drag>,
 }
 
@@ -431,11 +513,18 @@ impl Pane {
         input: &TextInput,
         now: Millis,
     ) -> Result<(), EditError> {
-        if let Some(bytes) = &input.replace {
+        // A piece of another line than the one the last frame gave the input method: its places mean nothing here.
+        let replace = input
+            .replace
+            .as_ref()
+            .filter(|_| self.ime_base.0 == self.sel.head.line);
+        if let Some(bytes) = replace {
             self.enter(file);
             let line = self.sel.head.line;
             let len = file.doc.rope().line(line).map_or(0, str::len);
-            let (start, end) = (bytes.start.min(len), bytes.end.min(len));
+            // The input method counts in the piece of the line the last frame gave it.
+            let base = self.ime_base.1;
+            let (start, end) = ((bytes.start + base).min(len), (bytes.end + base).min(len));
             let piece = Selection {
                 anchor: Pos::new(line, start.min(end)),
                 head: Pos::new(line, end.max(start)),
@@ -513,9 +602,11 @@ impl Pane {
             return;
         }
         self.enter(file);
+        // The surface counts cells from what it shows; the text may be scrolled to the right.
+        let scrolled = rows_px(self.window().start, 1.0);
         let at = {
             let rows = self.layout.current(&mut file.doc, &mut self.folds);
-            pos_at(rows, mouse.row, mouse.cell)
+            pos_at(rows, mouse.row, mouse.cell + scrolled)
         };
         let line_len = |doc: &Document, line: usize| doc.rope().line(line).map_or(0, str::len);
         let unit_around = |doc: &Document, unit: Unit, p: Pos| match unit {
@@ -595,6 +686,86 @@ impl Pane {
         self.clamp_scroll(file);
     }
 
+    /// Scrolls to the right by `dx` px (left is negative), as far as the widest row shown lets it; not while lines
+    /// wrap.
+    pub fn scroll_x_by(&mut self, dx: f32) {
+        self.scroll_x += dx;
+        self.clamp_scroll_x();
+    }
+
+    /// How far the text is scrolled to the right, in cells.
+    #[must_use]
+    pub fn scroll_x(&self) -> usize {
+        whole_cells(self.scroll_x / self.cell_width())
+    }
+
+    fn cell_width(&self) -> f32 {
+        self.metrics.map_or(1.0, |m| m.cell_width.max(1.0))
+    }
+
+    /// The cells of a row the frame shows: from the scrolled-to cell, as many as fit and one more.
+    fn window(&self) -> Bytes<usize> {
+        let start = if self.options.wrap {
+            0
+        } else {
+            self.scroll_x()
+        };
+        let cells = self.metrics.map_or(0, |m| m.cells);
+        start..start + cells + 1
+    }
+
+    /// The scroll to the right kept between none and the widest row ending at the pane's right edge, with the room
+    /// [`Pane::reveal_cell`] keeps beside a cursor at its end; none at all while everything fits, or lines wrap.
+    fn clamp_scroll_x(&mut self) {
+        let cells = self.metrics.map_or(0, |m| m.cells);
+        let reach = self.widest + 1;
+        let max = if self.options.wrap || reach <= cells {
+            0.0
+        } else {
+            rows_px(
+                reach + (cells / 4).min(REVEAL_ROOM) - cells,
+                self.cell_width(),
+            )
+        };
+        self.scroll_x = self.scroll_x.clamp(0.0, max);
+    }
+
+    /// Measures the `shown` rows from `first_row` and keeps the scroll to the right within them: text that shrank,
+    /// or shorter lines scrolled to, never leave the pane looking at nothing. Nothing to do while lines wrap.
+    fn fit_scroll_x(&mut self, file: &mut OpenFile, first_row: usize, shown: usize) {
+        if self.options.wrap || shown == 0 {
+            return;
+        }
+        let tab_size = self.options.tab_size;
+        let rows = self.layout.current(&mut file.doc, &mut self.folds);
+        let total = rows.total_rows();
+        let first = first_row.min(total - 1);
+        let last = (first + shown).min(total).saturating_sub(1);
+        self.widest = (first..=last)
+            .map(|row| row_width(rows, row, tab_size))
+            .max()
+            .unwrap_or(0);
+        self.clamp_scroll_x();
+    }
+
+    /// Scrolls to the right or left just enough to show `cell` with a little room beside it.
+    fn reveal_cell(&mut self, cell: usize) {
+        let Some(m) = self.metrics else {
+            return;
+        };
+        if self.options.wrap || m.cells == 0 {
+            return;
+        }
+        let room = (m.cells / 4).min(REVEAL_ROOM);
+        let first = self.scroll_x();
+        if cell < first + room {
+            self.scroll_x = rows_px(cell.saturating_sub(room), self.cell_width());
+        } else if cell + room >= first + m.cells {
+            self.scroll_x = rows_px(cell + room + 1 - m.cells, self.cell_width());
+        }
+        self.widest = self.widest.max(cell + 1);
+    }
+
     /// Scrolls so `row` (with its fraction) is at the top: the scroll bar.
     pub fn scroll_to_row(&mut self, file: &mut OpenFile, row: f32) {
         self.scroll = row * self.row_height();
@@ -632,18 +803,20 @@ impl Pane {
     }
 
     fn reveal_cursor(&mut self, file: &mut OpenFile) {
-        let row = self
+        let at = self
             .layout
             .current(&mut file.doc, &mut self.folds)
-            .cursor_cell(self.sel.head)
-            .row;
-        self.reveal_row(row);
+            .cursor_cell(self.sel.head);
+        self.reveal_row(at.row);
+        self.reveal_cell(at.cell);
         self.clamp_scroll(file);
     }
 
     /// The picture of the pane as it is now.
     pub fn frame(&mut self, file: &mut OpenFile) -> Frame {
         self.catch_up(file);
+        // A tree the parse thread finished since the last frame (L3d-11); never waited for.
+        file.sync_syntax(Duration::ZERO);
         // Another pane may have shortened the text since this one scrolled.
         self.clamp_scroll(file);
         let height = self.row_height();
@@ -653,25 +826,19 @@ impl Pane {
         let head = self.sel.head;
         let selections = self.selections();
         let options = self.options;
+        self.fit_scroll_x(file, first_row, shown);
+        let window = self.window();
         let rows = self.layout.current(&mut file.doc, &mut self.folds);
         let total_rows = rows.total_rows();
         let first_row = first_row.min(total_rows - 1);
         let last_row = (first_row + shown).min(total_rows).saturating_sub(1);
         let spans = match (&mut file.highlighter, shown) {
-            (Some(highlighter), 1..) => {
-                highlighter.update(&mut file.doc);
-                let first_line = rows.row_slice(first_row).line;
-                let last_line = rows.row_slice(last_row).line;
-                highlighter
-                    .spans(
-                        first_line,
-                        last_line,
-                        SpanOptions {
-                            brackets: options.brackets,
-                        },
-                    )
-                    .lines
-            }
+            (Some(highlighter), 1..) => visible_spans(
+                highlighter,
+                rows,
+                rows.row_slice(first_row).line..=rows.row_slice(last_row).line,
+                options.brackets,
+            ),
             _ => Vec::new(),
         };
         let digits = gutter_digits(rows.line_count(), options.gutter);
@@ -686,6 +853,7 @@ impl Pane {
                 &spans,
                 options,
                 head.line,
+                window.clone(),
                 |line| folds.hidden_between(doc, line, head.line),
             )
         };
@@ -693,10 +861,10 @@ impl Pane {
         let cursors = selections
             .iter()
             .map(|sel| rows.cursor_cell(sel.head))
-            .filter(|cell| visible(cell.row))
+            .filter(|cell| visible(cell.row) && window.contains(&cell.cell))
             .map(|cell| FrameCursor {
                 row: cell.row,
-                cell: cell.cell,
+                cell: cell.cell - window.start,
                 shape: options.cursor,
             })
             .collect();
@@ -707,17 +875,23 @@ impl Pane {
                 .iter()
                 .filter(|sel| !sel.is_cursor())
                 .flat_map(|sel| rows.selection_runs(sel.range(), first_row, last_row))
-                .map(|run| FrameMark {
-                    run,
-                    kind: MarkKind::Selection,
+                .filter_map(|run| {
+                    let (from, to) = (run.from.max(window.start), run.to.min(window.end));
+                    (from < to).then(|| FrameMark {
+                        run: Run {
+                            row: run.row,
+                            from: from - window.start,
+                            to: to - window.start,
+                        },
+                        kind: MarkKind::Selection,
+                    })
                 })
                 .collect()
         };
         let line_text = rows.line_text(head.line);
-        let ime = Some(ImeContext {
-            text: line_text.to_owned(),
-            selection: ime_selection(self.sel, line_text.len()),
-        });
+        let (ime, ime_base) = ime_context(line_text, self.sel);
+        self.ime_base = (head.line, ime_base);
+        let ime = Some(ime);
         let status = CursorStatus {
             line: head.line + 1,
             column: display_column(line_text, head.col, options.tab_size) + 1,
@@ -749,6 +923,7 @@ fn frame_rows(
     spans: &LineSpanList,
     options: PaneOptions,
     cursor_line: usize,
+    window: Bytes<usize>,
     mut hidden: impl FnMut(usize) -> usize,
 ) -> Vec<FrameRow> {
     shown
@@ -768,12 +943,75 @@ fn frame_rows(
                     slice.indent,
                     options.tab_size,
                     line_spans,
+                    window.clone(),
                 ),
                 gutter,
                 current: slice.line == cursor_line,
             }
         })
         .collect()
+}
+
+/// Lines longer than this, in bytes, are drawn uncoloured: colouring one costs more than a frame (L3d-11), as other
+/// editors stop there too.
+pub const LONG_LINE: usize = 20_000;
+
+/// The colours of `lines`, leaving out every line longer than [`LONG_LINE`].
+fn visible_spans(
+    highlighter: &mut Highlighter,
+    rows: Rows<'_>,
+    lines: RangeInclusive<usize>,
+    brackets: bool,
+) -> LineSpanList {
+    let options = SpanOptions { brackets };
+    let mut out = Vec::new();
+    let mut from = None;
+    let last = *lines.end();
+    for line in lines {
+        if rows.line_text(line).len() > LONG_LINE {
+            if let Some(start) = from.take() {
+                out.extend(highlighter.spans(start, line - 1, options).lines);
+            }
+        } else if from.is_none() {
+            from = Some(line);
+        }
+    }
+    if let Some(start) = from {
+        out.extend(highlighter.spans(start, last, options).lines);
+    }
+    out
+}
+
+/// How many cells row `row` takes, its indent included.
+fn row_width(rows: Rows<'_>, row: usize, tab_size: usize) -> usize {
+    let slice = rows.row_slice(row);
+    let text = rows.line_text(slice.line);
+    slice.indent + display_column(text, slice.end, tab_size)
+        - display_column(text, slice.start, tab_size)
+}
+
+/// How much of the cursor's line an input method sees on each side of the selection, in bytes: enough for any
+/// composition, and a line of megabytes is not copied each frame.
+const IME_REACH: usize = 512;
+
+/// The input method's piece of `line` around `sel`, and where it begins in the line.
+fn ime_context(line: &str, sel: Selection) -> (ImeContext, usize) {
+    let selected = ime_selection(sel, line.len());
+    // The piece begins at a multiple of the reach, so typing does not move it: an input method may keep places in it
+    // from one keystroke to the next.
+    let from = floor_char_boundary(
+        line,
+        selected.start.saturating_sub(IME_REACH) / IME_REACH * IME_REACH,
+    );
+    let mut to = (selected.end + IME_REACH).min(line.len());
+    while !line.is_char_boundary(to) {
+        to += 1;
+    }
+    let context = ImeContext {
+        text: line[from..to].to_owned(),
+        selection: selected.start - from..selected.end - from,
+    };
+    (context, from)
 }
 
 /// The position at the nearest cell boundary of `cell` on `row`, both clamped into the text.

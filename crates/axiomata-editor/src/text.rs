@@ -168,15 +168,32 @@ pub fn cell_width(grapheme: &str, column: usize, tab_size: usize) -> usize {
 /// The display column of `col`: cells before it, tabs expanded to `tab_size` stops.
 #[must_use]
 pub fn display_column(line: &str, col: usize, tab_size: usize) -> usize {
-    line[..floor_char_boundary(line, col)]
+    let before = &line[..floor_char_boundary(line, col)];
+    if one_cell_each(before) {
+        return before.len();
+    }
+    before
         .graphemes(true)
         .fold(0, |column, g| column + cell_width(g, column, tab_size))
+}
+
+/// Whether every byte of `text` is a character of its own one cell wide: ASCII without a tab. Checked at the speed of
+/// memory, it spares a long line the walk through its graphemes (Lohe L3d-11: a line of 1.4 MB).
+fn one_cell_each(text: &str) -> bool {
+    text.is_ascii() && !text.as_bytes().contains(&b'\t')
 }
 
 /// The column nearest to display column `target` — what ↑/↓ use to keep the cursor's visual column across lines of
 /// different content.
 #[must_use]
 pub fn col_for_display_column(line: &str, target: usize, tab_size: usize) -> usize {
+    let reach = target.min(line.len());
+    // A cut inside a character means the text before it is not all one-cell characters; and the character at the cut
+    // must start a grapheme of its own (an ASCII one does), or an accent after a letter would be split off.
+    let starts_grapheme = line.as_bytes().get(reach).is_none_or(u8::is_ascii);
+    if line.is_char_boundary(reach) && starts_grapheme && one_cell_each(&line[..reach]) {
+        return reach;
+    }
     let mut column = 0;
     for (at, g) in line.grapheme_indices(true) {
         let width = cell_width(g, column, tab_size);
@@ -201,6 +218,50 @@ pub fn leading_whitespace(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod quick_way {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Cells before `col`, grapheme by grapheme — the way without the shortcut.
+        fn walked(line: &str, col: usize, tab: usize) -> usize {
+            line[..floor_char_boundary(line, col)]
+                .graphemes(true)
+                .fold(0, |column, g| column + cell_width(g, column, tab))
+        }
+
+        /// The column nearest to `target`, grapheme by grapheme.
+        fn walked_back(line: &str, target: usize, tab: usize) -> usize {
+            let mut column = 0;
+            for (at, g) in line.grapheme_indices(true) {
+                let width = cell_width(g, column, tab);
+                if column + width > target {
+                    return if target - column < column + width - target {
+                        at
+                    } else {
+                        at + g.len()
+                    };
+                }
+                column += width;
+            }
+            line.len()
+        }
+
+        proptest! {
+            /// The shortcut for one-cell text answers as the walk does, on text with and without tabs and wide or
+            /// combined characters.
+            #[test]
+            fn the_quick_way_for_plain_text_answers_as_the_walk(
+                line in "[a-z \t]{0,20}|[a-z ]{0,20}[é漢\t\u{301}][a-z]{0,5}|[ -~]{0,30}",
+                col in 0usize..40,
+                tab in 1usize..9,
+            ) {
+                prop_assert_eq!(display_column(&line, col, tab), walked(&line, col, tab));
+                prop_assert_eq!(col_for_display_column(&line, col, tab), walked_back(&line, col, tab));
+            }
+        }
+    }
 
     #[test]
     fn steps_over_an_emoji_and_a_combining_accent_as_one_character() {

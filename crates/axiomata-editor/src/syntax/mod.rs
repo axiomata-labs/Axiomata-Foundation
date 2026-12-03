@@ -23,7 +23,7 @@ use crate::position::{Pos, Range};
 use crate::rope::Rope;
 
 pub use folds::tree_fold_ranges;
-pub use highlighter::{Highlighter, LineSpans, SpanOptions};
+pub use highlighter::{Highlighter, LineSpans, SpanOptions, edit_tree};
 pub use objects::{SyntaxObjectName, SyntaxObjectRange, syntax_object};
 pub use outline::{
     OutlineSymbol, SymbolKind, filter_outline, outline_from_markdown, outline_from_tree, path_at,

@@ -89,6 +89,52 @@ fn open(name: &str, text: &str) -> (OpenFile, Pane, Duration) {
     (file, pane, started.elapsed())
 }
 
+/// How long the colours of a keystroke take to arrive: the parse on its thread, until the tree is installed.
+fn colours_after_keys(file: &mut OpenFile, pane: &mut Pane) {
+    let mut colours = Vec::new();
+    for i in 0..keys().min(100) {
+        file.settle_syntax();
+        pane.type_text(
+            file,
+            &TextInput {
+                text: "x".to_owned(),
+                replace: None,
+            },
+            Millis(2_000_000 + i as u64 * 50),
+        )
+        .unwrap();
+        let _ = pane.frame(file);
+        let started = Instant::now();
+        file.settle_syntax();
+        colours.push(started.elapsed());
+    }
+    Times(colours).report("colours after a keystroke (thread)");
+}
+
+/// The worst case: text at the top level that is no Rust, which tree-sitter's error recovery reads to the end.
+fn stray_keys(file: &mut OpenFile, pane: &mut Pane) {
+    for _ in 0..4 {
+        pane.key(file, &KeyInput::new("ArrowDown"), Millis(0))
+            .unwrap();
+    }
+    let mut stray = Vec::new();
+    for i in 0..keys().min(20) {
+        let started = Instant::now();
+        pane.type_text(
+            file,
+            &TextInput {
+                text: "a".to_owned(),
+                replace: None,
+            },
+            Millis(1_000_000 + i as u64 * 50),
+        )
+        .unwrap();
+        let _ = pane.frame(file);
+        stray.push(started.elapsed());
+    }
+    Times(stray).report("keystroke + frame (stray top level)");
+}
+
 fn measure(label: &str, name: &str, text: &str) {
     println!(
         "{label}: {} lines, {:.1} MB",
@@ -100,6 +146,13 @@ fn measure(label: &str, name: &str, text: &str) {
         "  {:<38} {:>7.1} ms",
         "open + first frame",
         opened.as_secs_f64() * 1e3
+    );
+    let started = Instant::now();
+    file.settle_syntax();
+    println!(
+        "  {:<38} {:>7.1} ms",
+        "first parse (on its thread)",
+        started.elapsed().as_secs_f64() * 1e3
     );
 
     // Into the middle, on a line inside a function body, and type a statement there: each keystroke with the frame
@@ -135,32 +188,8 @@ fn measure(label: &str, name: &str, text: &str) {
         typing.push(started.elapsed());
     }
     Times(typing).report("keystroke + frame (in a function)");
-
-    // The worst case: text at the top level that is no Rust, which tree-sitter's error recovery reads to the end.
-    let mut stray = Vec::new();
-    pane.key(&mut file, &KeyInput::new("ArrowDown"), Millis(0))
-        .unwrap();
-    pane.key(&mut file, &KeyInput::new("ArrowDown"), Millis(0))
-        .unwrap();
-    pane.key(&mut file, &KeyInput::new("ArrowDown"), Millis(0))
-        .unwrap();
-    pane.key(&mut file, &KeyInput::new("ArrowDown"), Millis(0))
-        .unwrap();
-    for i in 0..keys().min(20) {
-        let started = Instant::now();
-        pane.type_text(
-            &mut file,
-            &TextInput {
-                text: "a".to_owned(),
-                replace: None,
-            },
-            Millis(1_000_000 + i as u64 * 50),
-        )
-        .unwrap();
-        let _ = pane.frame(&mut file);
-        stray.push(started.elapsed());
-    }
-    Times(stray).report("keystroke + frame (stray top level)");
+    colours_after_keys(&mut file, &mut pane);
+    stray_keys(&mut file, &mut pane);
     let mut down = KeyInput::new("ArrowDown");
 
     let mut moving = Vec::new();
@@ -212,7 +241,7 @@ fn main() {
     // One very long line: the row that shows it, in stretches.
     let line = "x = 1; ".repeat(200_000);
     let started = Instant::now();
-    let stretches = row_stretches(&line, 0, line.len(), 0, 4, &[]);
+    let stretches = row_stretches(&line, 0, line.len(), 0, 4, &[], 0..161);
     println!(
         "one line of {:.1} MB in stretches: {:.1} ms ({} stretch)",
         line.len() as f64 / 1e6,

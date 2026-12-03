@@ -15,6 +15,7 @@ mod frame;
 mod keys;
 mod pane;
 mod settings;
+mod syntax_thread;
 
 pub use frame::{
     CursorShape, CursorStatus, Frame, FrameCursor, FrameMark, FrameRow, ImeContext, MarkKind,
@@ -24,9 +25,12 @@ pub use keys::{
     Effect, FindEffect, FoldKey, Held, KeyAction, KeyInput, Platform, VI_CTRL_KEYS,
     editor_key_input, find_key_action, fold_key_action, key_action, typed,
 };
-pub use pane::{KeyOutcome, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions, TextInput};
+pub use pane::{
+    KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions, TextInput,
+};
 pub use settings::{
     Autosave, CursorAnimation, EDITOR_THEMES, EditorMode, EditorSettings, FOLLOW_APP_THEME,
     FileIcons, IndentChoice, LineNumbers, PANEL_FONT_SIZE, SETTINGS_VERSION, ViClipboard,
     language_list, usable_family_name,
 };
+pub use syntax_thread::SyntaxWaker;

@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::layout::Run;
 use crate::syntax::{PaintToken, Span};
-use crate::text::{cell_width, display_column};
+use crate::text::{cell_width, col_for_display_column, display_column, prev_grapheme};
 
 /// One picture of a pane: only the rows that can be seen.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -130,7 +130,9 @@ pub struct CursorStatus {
 }
 
 /// The part `[start, end)` of `line` as stretches, the first at cell `indent`, coloured by `spans` (the line's,
-/// sorted and apart, in bytes of the line).
+/// sorted and apart, in bytes of the line) — only what lies in the cells `window` of the row, its cells counted from
+/// the window's left edge. A long line costs only what is seen (L3d-11); a wide character cut by the window's left
+/// edge is left out, a tab cut by it keeps the spaces that are in.
 #[must_use]
 pub fn row_stretches(
     line: &str,
@@ -139,16 +141,38 @@ pub fn row_stretches(
     indent: usize,
     tab_size: usize,
     spans: &[Span],
+    window: Range<usize>,
 ) -> Vec<Stretch> {
     let first_column = display_column(line, start, tab_size);
-    let mut column = first_column;
+    // Where to begin: the character at the window's left edge, one before it should it straddle the edge.
+    let begin = if window.start > indent {
+        let target = first_column + (window.start - indent);
+        let at = col_for_display_column(line, target, tab_size).clamp(start, end);
+        if at > start {
+            prev_grapheme(line, at).max(start)
+        } else {
+            at
+        }
+    } else {
+        start
+    };
+    let mut column = display_column(line, begin, tab_size);
     let mut out = Vec::new();
     let mut open: Option<Stretch> = None;
-    let mut next_span = 0;
-    for (i, grapheme) in line[start..end].grapheme_indices(true) {
-        let at = start + i;
+    let mut next_span = spans.partition_point(|span| span.to <= begin);
+    for (i, grapheme) in line[begin..end].grapheme_indices(true) {
+        let at = begin + i;
         let width = cell_width(grapheme, column, tab_size);
         let cell = indent + column - first_column;
+        column += width;
+        if cell >= window.end {
+            break;
+        }
+        // Wholly left of the window, or a wide character it cuts.
+        let tab = grapheme == "\t";
+        if cell + width <= window.start || (cell < window.start && !tab) {
+            continue;
+        }
         while next_span < spans.len() && spans[next_span].to <= at {
             next_span += 1;
         }
@@ -156,10 +180,12 @@ pub fn row_stretches(
             .get(next_span)
             .filter(|span| span.from <= at)
             .map(|span| span.token);
-        if width == 2 && grapheme != "\t" {
+        let shown_from = cell.max(window.start);
+        let place = shown_from - window.start;
+        if width == 2 && !tab {
             out.extend(open.take());
             let mut wide = Stretch {
-                cell,
+                cell: place,
                 wide: true,
                 ..Stretch::default()
             };
@@ -167,16 +193,15 @@ pub fn row_stretches(
             out.push(wide);
         } else {
             let stretch = open.get_or_insert_with(|| Stretch {
-                cell,
+                cell: place,
                 ..Stretch::default()
             });
-            if grapheme == "\t" {
-                push_text(stretch, &" ".repeat(width), token);
+            if tab {
+                push_text(stretch, &" ".repeat(cell + width - shown_from), token);
             } else {
                 push_text(stretch, grapheme, token);
             }
         }
-        column += width;
     }
     out.extend(open);
     out
@@ -204,6 +229,9 @@ mod tests {
     use super::*;
     use crate::syntax::SyntaxToken;
 
+    /// The whole row, as wide as it is.
+    const ALL: Range<usize> = 0..usize::MAX;
+
     fn texts(stretches: &[Stretch]) -> Vec<(usize, &str)> {
         stretches
             .iter()
@@ -213,31 +241,31 @@ mod tests {
 
     #[test]
     fn a_plain_row_is_one_stretch_from_its_indent() {
-        let s = row_stretches("let x = 1;", 0, 10, 0, 4, &[]);
+        let s = row_stretches("let x = 1;", 0, 10, 0, 4, &[], ALL);
         assert_eq!(texts(&s), [(0, "let x = 1;")]);
         assert_eq!(s[0].spans, []);
-        let continued = row_stretches("abcdef", 3, 6, 2, 4, &[]);
+        let continued = row_stretches("abcdef", 3, 6, 2, 4, &[], ALL);
         assert_eq!(texts(&continued), [(2, "def")]);
     }
 
     #[test]
     fn a_tab_becomes_the_spaces_to_its_stop() {
-        let s = row_stretches("a\tb", 0, 3, 0, 4, &[]);
+        let s = row_stretches("a\tb", 0, 3, 0, 4, &[], ALL);
         assert_eq!(texts(&s), [(0, "a   b")]);
-        let at_stop = row_stretches("\tx", 0, 2, 0, 4, &[]);
+        let at_stop = row_stretches("\tx", 0, 2, 0, 4, &[], ALL);
         assert_eq!(texts(&at_stop), [(0, "    x")]);
     }
 
     #[test]
     fn a_continuation_row_keeps_the_tab_stops_of_its_line() {
         // "ab" fills cells 0–1, the row starts at "\t" in display column 2: the tab takes the two cells to 4.
-        let s = row_stretches("ab\tc", 2, 4, 0, 4, &[]);
+        let s = row_stretches("ab\tc", 2, 4, 0, 4, &[], ALL);
         assert_eq!(texts(&s), [(0, "  c")]);
     }
 
     #[test]
     fn a_wide_character_is_a_stretch_of_its_own_and_takes_two_cells() {
-        let s = row_stretches("a漢b", 0, "a漢b".len(), 0, 4, &[]);
+        let s = row_stretches("a漢b", 0, "a漢b".len(), 0, 4, &[], ALL);
         assert_eq!(texts(&s), [(0, "a"), (1, "漢"), (3, "b")]);
         let wide: Vec<bool> = s.iter().map(|s| s.wide).collect();
         assert_eq!(wide, [false, true, false]);
@@ -246,7 +274,7 @@ mod tests {
     #[test]
     fn accented_and_combined_characters_stay_in_the_run_as_one_cell() {
         let line = "e\u{301}é→x";
-        let s = row_stretches(line, 0, line.len(), 0, 4, &[]);
+        let s = row_stretches(line, 0, line.len(), 0, 4, &[], ALL);
         assert_eq!(texts(&s), [(0, line)]);
     }
 
@@ -256,7 +284,7 @@ mod tests {
         let num = PaintToken::Syntax(SyntaxToken::Number);
         // "\tfn 1": the tab is 4 spaces, "fn" a keyword, "1" a number.
         let spans = [Span::new(1, 3, kw), Span::new(4, 5, num)];
-        let s = row_stretches("\tfn 1", 0, 5, 0, 4, &spans);
+        let s = row_stretches("\tfn 1", 0, 5, 0, 4, &spans, ALL);
         assert_eq!(s[0].text, "    fn 1");
         assert_eq!(
             s[0].spans,
@@ -284,6 +312,7 @@ mod tests {
             0,
             4,
             &[Span::new(0, line.len(), string)],
+            ALL,
         );
         assert_eq!(texts(&s), [(0, "\""), (1, "漢"), (3, "\"")]);
         for stretch in &s {
@@ -294,6 +323,52 @@ mod tests {
 
     #[test]
     fn an_empty_row_has_no_stretch() {
-        assert_eq!(row_stretches("", 0, 0, 0, 4, &[]), []);
+        assert_eq!(row_stretches("", 0, 0, 0, 4, &[], ALL), []);
+    }
+
+    #[test]
+    fn a_window_shows_only_its_cells_counted_from_its_left_edge() {
+        let s = row_stretches("abcdef", 0, 6, 0, 4, &[], 2..4);
+        assert_eq!(texts(&s), [(0, "cd")]);
+        let past = row_stretches("abc", 0, 3, 0, 4, &[], 5..9);
+        assert_eq!(past, []);
+    }
+
+    #[test]
+    fn a_tab_the_window_cuts_keeps_the_spaces_inside_it() {
+        // The tab covers cells 1–3; the window starts at 2.
+        let s = row_stretches("a\tb", 0, 3, 0, 4, &[], 2..10);
+        assert_eq!(texts(&s), [(0, "  b")]);
+    }
+
+    #[test]
+    fn a_wide_character_the_window_cuts_is_left_out() {
+        // 漢 covers cells 1–2; the window starts at 2.
+        let s = row_stretches("a漢b", 0, "a漢b".len(), 0, 4, &[], 2..10);
+        assert_eq!(texts(&s), [(1, "b")]);
+        let whole = row_stretches("a漢b", 0, "a漢b".len(), 0, 4, &[], 1..10);
+        assert_eq!(texts(&whole), [(0, "漢"), (2, "b")]);
+    }
+
+    #[test]
+    fn colours_stay_with_their_bytes_inside_a_window() {
+        let kw = PaintToken::Syntax(SyntaxToken::Keyword);
+        let line = "let x = fn_call(); fn y";
+        let s = row_stretches(line, 0, line.len(), 0, 4, &[Span::new(19, 21, kw)], 17..23);
+        assert_eq!(texts(&s), [(0, "; fn y")]);
+        assert_eq!(
+            s[0].spans,
+            [StretchSpan {
+                range: 2..4,
+                token: kw
+            }]
+        );
+    }
+
+    #[test]
+    fn a_window_on_a_continuation_row_counts_from_the_rows_edge() {
+        // The row shows "def" of "abcdef" from cell 2 (its indent); the window starts at cell 3.
+        let s = row_stretches("abcdef", 3, 6, 2, 4, &[], 3..10);
+        assert_eq!(texts(&s), [(0, "ef")]);
     }
 }

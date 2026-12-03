@@ -2,6 +2,8 @@ use super::*;
 use crate::IndentKind;
 use crate::syntax::{PaintToken, SyntaxToken};
 
+use super::super::frame::Frame;
+
 const SPACES: Indent = Indent {
     kind: IndentKind::Spaces,
     size: 4,
@@ -183,9 +185,11 @@ fn a_frame_shows_the_visible_rows_with_gutter_cursor_and_selection() {
 }
 
 #[test]
-fn a_rust_file_comes_coloured() {
+fn a_rust_file_comes_coloured_once_its_parse_is_done() {
     let (mut file, mut pane) = open("main.rs", "fn main() {}\n");
     assert_eq!(file.language(), Some("rust"));
+    file.settle_syntax();
+    assert!(!file.syntax_busy());
     let frame = pane.frame(&mut file);
     let first = &frame.rows[0].stretches[0];
     assert_eq!(first.text, "fn main() {}");
@@ -196,6 +200,210 @@ fn a_rust_file_comes_coloured() {
     );
     file.close_pane(pane);
     drop(file.close());
+}
+
+fn first_token(frame: &Frame, row: usize) -> Option<(Bytes<usize>, PaintToken)> {
+    frame.rows[row]
+        .stretches
+        .first()
+        .and_then(|s| s.spans.first())
+        .map(|span| (span.range.clone(), span.token))
+}
+
+#[test]
+fn typing_keeps_the_old_colours_in_place_until_the_new_tree_comes() {
+    let (mut file, mut pane) = open("main.rs", "fn main() {}\nfn other() {}\n");
+    file.settle_syntax();
+    // Two characters before the first line's keyword: the old tree, edited along, still finds it two bytes on.
+    type_str(&mut file, &mut pane, "  ", 0);
+    let frame = pane.frame(&mut file);
+    let keyword = PaintToken::Syntax(SyntaxToken::Keyword);
+    assert_eq!(first_token(&frame, 1), Some((0..2, keyword)));
+    file.settle_syntax();
+    let frame = pane.frame(&mut file);
+    assert_eq!(row_text(&frame.rows[0]), "  fn main() {}");
+    assert!(
+        frame.rows[0].stretches[0]
+            .spans
+            .iter()
+            .any(|s| s.range == (2..4) && s.token == keyword)
+    );
+    file.close_pane(pane);
+    drop(file.close());
+}
+
+#[test]
+fn a_waker_is_called_when_a_tree_is_ready() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut file, mut pane) = open("main.rs", "fn main() {}\n");
+    file.settle_syntax();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    file.set_syntax_waker(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    type_str(&mut file, &mut pane, "x", 0);
+    let _ = pane.frame(&mut file);
+    file.settle_syntax();
+    assert!(woken.load(Ordering::SeqCst) >= 1);
+    file.close_pane(pane);
+    drop(file.close());
+}
+
+#[test]
+fn a_very_long_line_is_drawn_uncoloured_and_only_where_it_is_seen() {
+    let long = "let x = 1; ".repeat(LONG_LINE / 8);
+    let text = format!("fn a() {{}}\n{long}\nfn b() {{}}\n");
+    let (mut file, mut pane) = open("main.rs", &text);
+    file.settle_syntax();
+    let frame = pane.frame(&mut file);
+    assert!(first_token(&frame, 0).is_some());
+    assert!(first_token(&frame, 1).is_none());
+    assert!(first_token(&frame, 2).is_some());
+    // The window is the pane's 80 cells and one more.
+    let shown: usize = frame.rows[1].stretches.iter().map(|s| s.text.len()).sum();
+    assert_eq!(shown, 81);
+    file.close_pane(pane);
+    drop(file.close());
+}
+
+#[test]
+fn a_long_line_scrolls_to_the_right_with_the_cursor_and_the_wheel() {
+    let line = "x".repeat(300);
+    let (mut file, mut pane) = open("a.txt", &line);
+    pane.key(&mut file, &cmd("ArrowRight"), Millis(0)).unwrap();
+    let frame = pane.frame(&mut file);
+    // The line's end with four cells of room: the cursor at cell 300 shows at the pane's right side.
+    assert_eq!(pane.scroll_x(), 300 + 4 + 1 - 80);
+    assert_eq!(frame.cursors[0].cell, 300 - pane.scroll_x());
+    // A click counts from what is shown.
+    pane.mouse(&mut file, click(0, 10.0, 1));
+    assert_eq!(pane.selection().head.col, pane.scroll_x() + 10);
+    pane.scroll_x_by(-1e9);
+    assert_eq!(pane.scroll_x(), 0);
+    pane.scroll_x_by(1e9);
+    let _ = pane.frame(&mut file);
+    // The line's end and the cursor's room beside it reach the right edge, no further.
+    assert_eq!(pane.scroll_x(), 300 + 1 + 4 - 80);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_scroll_to_the_right_comes_back_when_the_lines_shown_are_shorter() {
+    let long = "y".repeat(300);
+    let short: Vec<String> = (0..40).map(|n| format!("short {n}")).collect();
+    let (mut file, mut pane) = open("a.txt", &format!("{long}\n{}", short.join("\n")));
+    // As in a window: the pane has drawn once and knows its rows' widths.
+    let _ = pane.frame(&mut file);
+    pane.scroll_x_by(1e9);
+    let _ = pane.frame(&mut file);
+    assert!(pane.scroll_x() > 0);
+    // Down to the short lines only: nothing to the right is left to see.
+    pane.scroll_to_row(&mut file, 20.0);
+    let frame = pane.frame(&mut file);
+    assert_eq!(pane.scroll_x(), 0);
+    assert!(frame.rows.iter().all(|r| !r.stretches.is_empty()));
+    // Everything fits: no scroll at all.
+    pane.scroll_x_by(1e9);
+    let _ = pane.frame(&mut file);
+    assert_eq!(pane.scroll_x(), 0);
+    file.close_pane(pane);
+}
+
+#[test]
+fn an_input_method_sees_a_piece_of_a_long_line_and_replaces_in_it() {
+    let line = "a".repeat(5000);
+    let (mut file, mut pane) = open("a.txt", &line);
+    pane.mouse(&mut file, click(0, 0.0, 1));
+    for _ in 0..3000 {
+        pane.key(&mut file, &press("ArrowRight"), Millis(0))
+            .unwrap();
+    }
+    let frame = pane.frame(&mut file);
+    let ime = frame.ime.unwrap();
+    // The piece begins at a multiple of the reach before the cursor and ends the reach after it.
+    let base = (3000 - IME_REACH) / IME_REACH * IME_REACH;
+    assert_eq!(ime.text.len(), 3000 + IME_REACH - base);
+    assert_eq!(ime.selection, 3000 - base..3000 - base);
+    // Typing on does not move the piece.
+    type_str(&mut file, &mut pane, "b", 5);
+    let again = pane.frame(&mut file).ime.unwrap();
+    assert_eq!(again.selection, 3001 - base..3001 - base);
+    // Replace the "b" before the cursor, as the piece counts it.
+    pane.type_text(
+        &mut file,
+        &TextInput {
+            text: "á".to_owned(),
+            replace: Some(3000 - base..3001 - base),
+        },
+        Millis(10),
+    )
+    .unwrap();
+    let text = text(&file);
+    assert_eq!(&text[3000..3002], "á");
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_replacement_for_another_line_than_the_input_method_saw_is_plain_typing() {
+    let (mut file, mut pane) = open("a.txt", "abc\ndef");
+    let _ = pane.frame(&mut file);
+    pane.key(&mut file, &press("ArrowDown"), Millis(0)).unwrap();
+    pane.type_text(
+        &mut file,
+        &TextInput {
+            text: "X".to_owned(),
+            replace: Some(0..2),
+        },
+        Millis(10),
+    )
+    .unwrap();
+    assert_eq!(text(&file), "abc\nXdef");
+    file.close_pane(pane);
+}
+
+#[test]
+fn undo_while_a_parse_is_on_its_way_ends_with_the_colours_of_a_fresh_parse() {
+    let (mut file, mut pane) = open("main.rs", "fn main() {}\n");
+    file.settle_syntax();
+    type_str(&mut file, &mut pane, "é", 0);
+    let _ = pane.frame(&mut file);
+    pane.key(&mut file, &cmd("z"), Millis(5000)).unwrap();
+    let _ = pane.frame(&mut file);
+    file.settle_syntax();
+    let after = pane.frame(&mut file);
+    let (mut fresh, mut fresh_pane) = open("main.rs", "fn main() {}\n");
+    fresh.settle_syntax();
+    let expected = fresh_pane.frame(&mut fresh);
+    assert_eq!(after.rows[0].stretches, expected.rows[0].stretches);
+    file.close_pane(pane);
+    fresh.close_pane(fresh_pane);
+}
+
+#[test]
+fn two_panes_see_the_tree_whichever_takes_it() {
+    let (mut file, mut a) = open("main.rs", "fn main() {}\n");
+    let mut b = file.open_pane(PaneOptions::default());
+    b.resize(&mut file, metrics(10, 80));
+    file.settle_syntax();
+    let from_a = a.frame(&mut file);
+    let from_b = b.frame(&mut file);
+    assert_eq!(from_a.rows[0].stretches, from_b.rows[0].stretches);
+    assert_ne!(from_b.rows[0].stretches[0].spans.len(), 0);
+    file.close_pane(a);
+    file.close_pane(b);
+}
+
+#[test]
+fn a_file_dropped_while_it_parses_ends_without_waiting() {
+    let text = "fn f() { let x = 1; }\n".repeat(20_000);
+    let started = std::time::Instant::now();
+    let (mut file, pane) = open("main.rs", &text);
+    file.close_pane(pane);
+    drop(file);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
 #[test]
