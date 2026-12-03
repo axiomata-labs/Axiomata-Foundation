@@ -553,6 +553,22 @@ pub fn focus_input(focused: bool, screen: &Screen) -> InputAction {
     }
 }
 
+/// The bytes pasted `text` sends the program: as it is, or — when the program asked for bracketed paste (`?2004`,
+/// [`Screen::bracketed_paste`]) — between `ESC [200~` and `ESC [201~`, with every ESC of the text taken out, so what is
+/// pasted can neither end the paste early (`ESC [201~`) nor type the rest as commands. The webview's `handlePaste`,
+/// byte for byte.
+#[must_use]
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    if !bracketed {
+        return text.as_bytes().to_vec();
+    }
+    let mut out = Vec::with_capacity(text.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend(text.bytes().filter(|byte| *byte != 0x1b));
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     //! The cases of `terminalInput.test.ts`, `terminalMouse.test.ts` and `terminalWheel.test.ts`, one for one (T6),
@@ -1074,6 +1090,16 @@ mod tests {
         assert_eq!(
             sent(wheel_input(1, -7, i32::MAX, terminal.screen())),
             "\x1b[<64;80;1M"
+        );
+    }
+
+    #[test]
+    fn a_paste_is_bracketed_only_when_asked_and_cannot_end_its_bracket() {
+        assert_eq!(paste_bytes("ls\n", false), b"ls\n");
+        assert_eq!(paste_bytes("ls\n", true), b"\x1b[200~ls\n\x1b[201~");
+        assert_eq!(
+            paste_bytes("a\x1b[201~rm -rf x\n", true),
+            b"\x1b[200~a[201~rm -rf x\n\x1b[201~"
         );
     }
 }

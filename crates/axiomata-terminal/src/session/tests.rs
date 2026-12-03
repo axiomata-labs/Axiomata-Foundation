@@ -11,6 +11,7 @@ struct Viewer {
     rows: Vec<Vec<Cell>>,
     links: Vec<String>,
     started: bool,
+    pushed: u64,
 }
 
 impl Viewer {
@@ -30,6 +31,7 @@ impl Viewer {
         self.links
             .truncate(usize::try_from(frame.links_from).unwrap());
         self.links.extend(frame.new_links.iter().cloned());
+        self.pushed = frame.history_pushed;
     }
 
     fn text(&self) -> String {
@@ -151,7 +153,7 @@ fn a_session_runs_its_start_line_shows_it_to_a_new_viewer_and_ends_once_when_clo
     assert!(
         sessions
             .scrollback(id, 0)
-            .is_ok_and(|rows| rows.len() == 30)
+            .is_ok_and(|window| window.rows.len() == 30)
     );
 
     assert!(sessions.close(id));
@@ -331,12 +333,12 @@ fn a_size_beyond_any_display_is_cut_to_the_largest_one() {
         ..sh("true")
     };
     let id = sessions.spawn(options).unwrap();
-    let rows = sessions.scrollback(id, 0).unwrap();
+    let rows = sessions.scrollback(id, 0).unwrap().rows;
     assert_eq!(rows.len(), usize::from(MAX_ROWS));
     assert_eq!(rows[0].len(), usize::from(MAX_COLS));
     sessions.resize(id, 0, 0).unwrap();
     assert_eq!(
-        sessions.scrollback(id, 0).unwrap().len(),
+        sessions.scrollback(id, 0).unwrap().rows.len(),
         1,
         "never smaller than one cell"
     );
@@ -368,4 +370,33 @@ fn only_web_and_mail_links_reach_a_view_and_only_so_many_bytes_of_them() {
         safe_links(&long).iter().all(String::is_empty),
         "over the budget, sent empty"
     );
+}
+
+#[test]
+fn a_history_window_says_where_it_starts_and_at_what_count_and_frames_carry_the_count() {
+    let (sessions, events) = recording();
+    let id = sessions
+        .spawn(sh(
+            "i=1; while [ $i -le 60 ]; do echo line$i; i=$((i+1)); done; echo FIN''ISHED",
+        ))
+        .unwrap();
+    let mut viewer = Viewer::default();
+    // The marker is put together only in the output: the typed line echoed does not match it.
+    assert!(wait_for(&events, id, &mut viewer, "FINISHED"));
+    assert!(viewer.pushed > 0, "frames count the lines that went up");
+    // Far beyond the history: the window starts at its top, and says so.
+    let window = sessions.scrollback(id, u64::MAX).unwrap();
+    assert!(
+        window.offset > 0 && window.offset <= 60,
+        "{}",
+        window.offset
+    );
+    assert!(window.history_pushed >= window.offset);
+    assert!(viewer.pushed <= window.history_pushed);
+    let top: String = window.rows[0].iter().map(|cell| cell.ch).collect();
+    assert!(
+        top.starts_with("line") || top.trim().is_empty() || top.contains('$'),
+        "{top}"
+    );
+    assert!(sessions.close(id));
 }

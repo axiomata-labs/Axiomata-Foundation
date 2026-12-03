@@ -318,6 +318,9 @@ pub struct Screen {
     /// keeps every existing `Screen::new(rows, cols)` call site (most of
     /// this file's own tests included) working unchanged.
     scrollback_limit: usize,
+    /// Every line that ever went into the scrollback, also once the ring is full and the oldest goes for it: a view
+    /// scrolled back keeps its place by how many came since ([`Self::history_pushed`]).
+    history_pushed: u64,
     /// Set by [`Self::execute`] on a BEL byte (`0x07`), read and cleared by
     /// [`Self::take_bell`] — see that method's own doc comment for why this
     /// is a plain flag rather than a counter/queue.
@@ -396,6 +399,7 @@ impl Screen {
             wrap_pending: false,
             pen: Cell::default(),
             scrollback: VecDeque::new(),
+            history_pushed: 0,
             in_alt_screen: false,
             saved_primary: None,
             bracketed_paste: false,
@@ -547,6 +551,13 @@ impl Screen {
         self.scrollback.len()
     }
 
+    /// How many lines went into the scrollback since the screen began — counted on when the ring is full and drops
+    /// its oldest, and not set back by clearing it: a view scrolled back moves its place by the difference.
+    #[must_use]
+    pub fn history_pushed(&self) -> u64 {
+        self.history_pushed
+    }
+
     /// `true` while `vim`/`less`/`htop`/etc.'s alternate screen is up
     /// (`CSI ?1049h` seen, no matching `?1049l` yet).
     pub fn in_alt_screen(&self) -> bool {
@@ -664,10 +675,17 @@ impl Screen {
     /// fetch when the owner scrolls, not part of the per-keystroke
     /// snapshot; see `terminal_scrollback` in the Tauri glue layer).
     pub fn visible_rows(&self, scroll_offset: u16) -> Vec<Vec<Cell>> {
+        self.history_window(usize::from(scroll_offset)).0
+    }
+
+    /// [`Self::visible_rows`] for an offset of any size, with the offset it really used: clamped to the history's
+    /// length, which a view counting from an older frame needs to read the rows right.
+    #[must_use]
+    pub fn history_window(&self, scroll_offset: usize) -> (Vec<Vec<Cell>>, usize) {
         let sb_len = self.scrollback.len();
-        let offset = (scroll_offset as usize).min(sb_len);
+        let offset = scroll_offset.min(sb_len);
         let start = sb_len - offset;
-        (start..start + self.rows)
+        let rows = (start..start + self.rows)
             .map(|i| {
                 let row = if i < sb_len {
                     &self.scrollback[i]
@@ -676,7 +694,8 @@ impl Screen {
                 };
                 Self::normalized_width(row, self.cols)
             })
-            .collect()
+            .collect();
+        (rows, offset)
     }
 
     /// Truncates or pads `row` to exactly `cols` cells. Scrollback rows keep
@@ -821,6 +840,7 @@ impl Screen {
             let dropped = self.grid.remove(top);
             if feeds_scrollback {
                 self.scrollback.push_back(dropped);
+                self.history_pushed += 1;
                 // A `while` (not `if`) so this stays correct even if a
                 // future caller shrinks `scrollback_limit` on a `Screen`
                 // that already holds more lines than the new cap allows.
@@ -2080,6 +2100,28 @@ mod tests {
             .map(|c| c.ch)
             .collect::<String>();
         assert_eq!(oldest, "05");
+    }
+
+    #[test]
+    fn every_line_into_the_history_is_counted_also_once_it_is_full_and_cleared() {
+        let mut screen = Screen::new(1, 2);
+        let mut parser = vte::Parser::new();
+        for n in 0..(SCROLLBACK_LIMIT + 5) {
+            parser.advance(&mut screen, format!("{:02}\r\n", n % 100).as_bytes());
+        }
+        let pushed = u64::try_from(SCROLLBACK_LIMIT + 5).unwrap();
+        assert_eq!(
+            screen.history_pushed(),
+            pushed,
+            "the full ring still counts"
+        );
+        // Clearing the history (ED 3) does not set the count back.
+        parser.advance(&mut screen, b"\x1b[3J");
+        assert_eq!(screen.scrollback_len(), 0);
+        assert_eq!(screen.history_pushed(), pushed);
+        // The alternate screen has no history: nothing more is counted there.
+        parser.advance(&mut screen, b"\x1b[?1049hA\r\nB\r\n");
+        assert_eq!(screen.history_pushed(), pushed);
     }
 
     #[test]

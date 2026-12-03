@@ -44,6 +44,11 @@ pub struct Frame {
     pub alt_screen: bool,
     /// How many lines of history lie above the screen — the scrollbar's length.
     pub scrollback: u64,
+    /// How many lines went into the history since the terminal began, counted on when it is full and drops its oldest:
+    /// a view scrolled back keeps its place by the difference between two frames, which `scrollback` stops showing
+    /// once the history is full.
+    #[serde(default)]
+    pub history_pushed: u64,
     /// Whether the cursor is shown (`?25`) and its shape (DECSCUSR, 0–6).
     pub cursor_visible: bool,
     pub cursor_shape: u8,
@@ -56,6 +61,20 @@ pub struct Frame {
     /// Text the program put on the clipboard (OSC 52) since the previous frame; told once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<String>,
+}
+
+/// A window of a terminal's history: `rows` screen-high rows whose top one is history line `offset` (the newest
+/// line above the screen is 1), then the screen. `offset` is the one really used — no more than the history held — and
+/// `history_pushed` the count of [`Frame::history_pushed`] at that moment: a view whose numbering comes from an older
+/// frame shifts by the difference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryWindow {
+    /// The rows, the farthest first.
+    pub rows: Vec<Vec<Cell>>,
+    /// How many history lines the window starts above the screen.
+    pub offset: u64,
+    /// How many lines had gone into the history when the window was taken.
+    pub history_pushed: u64,
 }
 
 /// A pane's text and background colours as RGB: what a program's OSC 10/11 query is answered with.
@@ -157,6 +176,7 @@ mod tests {
             mouse: MouseReporting::Sgr,
             alt_screen: false,
             scrollback: 7,
+            history_pushed: 42,
             cursor_visible: true,
             cursor_shape: 2,
             mouse_tracking: MouseTracking::Drags,
@@ -168,6 +188,16 @@ mod tests {
         ciborium::into_writer(&frame, &mut bytes).unwrap();
         let back: Frame = ciborium::from_reader(bytes.as_slice()).unwrap();
         assert_eq!(back, frame);
+
+        // A frame of a runner that does not count yet reads as none pushed.
+        let mut older = serde_json::to_value(&frame).unwrap();
+        older.as_object_mut().unwrap().remove("history_pushed");
+        assert_eq!(
+            serde_json::from_value::<Frame>(older)
+                .unwrap()
+                .history_pushed,
+            0
+        );
 
         let answer = InputAnswer::History { lines: -3 };
         let mut bytes = Vec::new();

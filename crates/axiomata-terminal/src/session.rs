@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::input::{self, HistoryMove, InputAction, KeyPress, MouseKind, MouseModifiers};
 use crate::wire::{
-    Frame, InputAnswer, KeyInput, MouseInput, MouseInputKind, PaneColors, SessionId,
+    Frame, HistoryWindow, InputAnswer, KeyInput, MouseInput, MouseInputKind, PaneColors, SessionId,
 };
 use crate::{Cell, PtySession, PtyWriter, Screen, Terminal};
 
@@ -375,15 +375,22 @@ impl Sessions {
         true
     }
 
-    /// A viewport of the history, `offset` lines up from the live bottom (see [`Screen::visible_rows`]).
+    /// A window of the history, `offset` lines up from the live bottom (see [`Screen::history_window`]), with the
+    /// offset really used and the history count it was taken at ([`HistoryWindow`]).
     ///
     /// # Errors
     ///
     /// When the session is gone.
-    pub fn scrollback(&self, id: SessionId, offset: u16) -> Result<Vec<Vec<Cell>>, SessionError> {
+    pub fn scrollback(&self, id: SessionId, offset: u64) -> Result<HistoryWindow, SessionError> {
         let sessions = self.lock();
         let session = sessions.get(&id).ok_or(SessionError::Unknown(id))?;
-        Ok(session.terminal.screen().visible_rows(offset))
+        let screen = session.terminal.screen();
+        let (rows, used) = screen.history_window(usize::try_from(offset).unwrap_or(usize::MAX));
+        Ok(HistoryWindow {
+            rows,
+            offset: u64::try_from(used).unwrap_or(u64::MAX),
+            history_pushed: screen.history_pushed(),
+        })
     }
 
     /// What would end with the session: the program in the terminal's foreground when that is not the shell at its
@@ -656,6 +663,7 @@ fn frame(
         mouse: screen.mouse_reporting(),
         alt_screen: screen.in_alt_screen(),
         scrollback: u64::try_from(screen.scrollback_len()).unwrap_or(u64::MAX),
+        history_pushed: screen.history_pushed(),
         cursor_visible: screen.cursor_visible(),
         cursor_shape: screen.cursor_shape(),
         mouse_tracking: screen.mouse_tracking(),
