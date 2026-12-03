@@ -4,10 +4,11 @@
 //! measured cell width and row height and knows nothing of tabs, wide characters or wrapping.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::layout::Run;
+use crate::layout::{InkRun, Run};
 use crate::syntax::{PaintToken, Span};
 use crate::text::{cell_width, col_for_display_column, display_column, prev_grapheme};
 
@@ -32,6 +33,16 @@ pub struct Frame {
     pub ime: Option<ImeContext>,
     /// Where the main cursor is, for the screen reader and a status line.
     pub status: CursorStatus,
+    /// The gutter has a column for fold marks (a steady width, whether a row on screen has one or not).
+    pub folding: bool,
+    /// The header rows of the blocks the view's top is inside, pinned above the text, outermost first (d2).
+    pub sticky: Vec<FrameRow>,
+    /// How far the innermost pinned header is pushed up, px (0 or less).
+    pub sticky_push: f32,
+    /// The minimap beside the text, while it is on and the surface gave it a height.
+    pub minimap: Option<MinimapFrame>,
+    /// Where the main cursor is drawn while it glides, and its smear's end; `None` at rest (L3d-3 d2, K8).
+    pub glide: Option<CursorGlide>,
 }
 
 /// One row on screen.
@@ -43,6 +54,49 @@ pub struct FrameRow {
     pub gutter: Option<String>,
     /// The row belongs to the main cursor's line: tinted, its number stronger.
     pub current: bool,
+    /// The line starts a fold: open or closed (a line's first row only).
+    pub fold: Option<FoldMark>,
+    /// Lines folded away after this row's line, shown as a mark after its text.
+    pub folded: Option<usize>,
+    /// Cells, from the window's left edge, at which an indentation guide runs through the row.
+    pub guides: Vec<usize>,
+    /// The guide of the block around the cursor, drawn stronger: one of `guides`.
+    pub active_guide: Option<usize>,
+}
+
+/// A line that starts a fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FoldMark {
+    /// Its block is shown.
+    Open,
+    /// Its block is folded away.
+    Closed,
+}
+
+/// The minimap: every row of the text as a strip of ink, the view as a slider over it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MinimapFrame {
+    /// The rows it shows, top down, each as runs of ink in cells; a run without a colour is plain text.
+    pub rows: Arc<[Vec<InkRun<Option<PaintToken>>>]>,
+    /// How far its first row is pushed up out of it, px.
+    pub first_offset: f32,
+    /// One row's height in it, px.
+    pub row_px: f32,
+    /// One cell's width in it, px.
+    pub cell_px: f32,
+    /// The slider's top, px from the minimap's top.
+    pub slider_top: f32,
+    /// The slider's height, px.
+    pub slider_height: f32,
+}
+
+/// The main cursor in the middle of a glide, px from the text area's top left corner.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CursorGlide {
+    /// Where the cursor is drawn.
+    pub head: (f32, f32),
+    /// Where its smear ends; the head when there is none.
+    pub tail: (f32, f32),
 }
 
 /// Characters of one cell each, set from `cell` on as one run. A tab arrives as its spaces; a character two cells

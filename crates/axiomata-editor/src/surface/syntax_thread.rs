@@ -12,6 +12,9 @@ use std::time::Duration;
 use tree_sitter::Tree;
 
 use crate::document::TextChange;
+use crate::fold::FoldRange;
+use crate::multicursor::map_pos;
+use crate::position::Pos;
 use crate::rope::Rope;
 use crate::syntax::{Highlighter, edit_tree};
 
@@ -35,6 +38,14 @@ enum Job {
 struct Parsed {
     revision: u64,
     tree: Option<Tree>,
+    /// The blocks the tree folds: worked out here, since it walks the whole tree (L3d-11).
+    folds: Vec<FoldRange>,
+}
+
+/// A tree that came back, edited to fit the text as it is, and the blocks it folds (of the text it was parsed from).
+pub(crate) struct Fresh {
+    pub(crate) tree: Tree,
+    pub(crate) folds: Vec<FoldRange>,
 }
 
 /// The parse thread of one open file. Dropping it ends the thread once it is done with what it does.
@@ -89,7 +100,7 @@ impl SyntaxThread {
     /// The newest tree that came back, edited along the changes sent after its text; `None` when none came since
     /// the last call (or the parse failed). Waits up to `wait` for one. Should the thread be gone, nothing is waited
     /// for any more: the colours stay those of the last tree.
-    pub(crate) fn take(&mut self, wait: Duration) -> Option<Tree> {
+    pub(crate) fn take(&mut self, wait: Duration) -> Option<Fresh> {
         let first = match self.from.try_recv() {
             Ok(parsed) => Ok(parsed),
             Err(TryRecvError::Empty) if !wait.is_zero() => {
@@ -119,10 +130,19 @@ impl SyntaxThread {
             self.waiting.pop_front();
         }
         let mut tree = newest.tree?;
+        let mut folds = newest.folds;
         for (_, changes) in &self.waiting {
             edit_tree(&mut tree, changes);
+            // The folds move along the same changes, so they name the lines they fold in the text as it is.
+            for change in changes {
+                for fold in &mut folds {
+                    fold.start = map_pos(Pos::new(fold.start, 0), change).line;
+                    fold.end = map_pos(Pos::new(fold.end, 0), change).line;
+                }
+            }
         }
-        Some(tree)
+        folds.retain(|fold| fold.end > fold.start);
+        Some(Fresh { tree, folds })
     }
 }
 
@@ -135,7 +155,15 @@ fn run(highlighter: &mut Highlighter, revision: u64, jobs: &Receiver<Job>, done:
     loop {
         if changed {
             let tree = highlighter.tree().cloned();
-            if done.send(Parsed { revision, tree }).is_err() {
+            let folds = highlighter.fold_ranges();
+            if done
+                .send(Parsed {
+                    revision,
+                    tree,
+                    folds,
+                })
+                .is_err()
+            {
                 return;
             }
             if let Some(wake) = &waker {

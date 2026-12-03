@@ -64,6 +64,45 @@ pub fn indent_ranges(rope: &Rope, tab_size: usize) -> BTreeMap<usize, usize> {
     out
 }
 
+/// The indentation ranges that hold `line` (as header or hidden line), innermost first, found from the line alone —
+/// looking up at most `limit` lines for headers and down at most `limit` for their ends: what a view of a very long
+/// text asks instead of working out every range (sticky headers, the active guide).
+#[must_use]
+pub fn indent_ranges_around(
+    rope: &Rope,
+    line: usize,
+    tab_size: usize,
+    limit: usize,
+) -> Vec<FoldRange> {
+    let mut out: Vec<FoldRange> = indent_range_at(rope, line, tab_size, limit)
+        .into_iter()
+        .collect();
+    // Any less indented line above may head a block that holds this one; a blank line takes any.
+    let mut below = rope
+        .line(line)
+        .ok()
+        .and_then(|text| depth(text, tab_size))
+        .unwrap_or(usize::MAX);
+    for i in (line.saturating_sub(limit)..line).rev() {
+        if below == 0 {
+            break;
+        }
+        let Some(d) = rope.line(i).ok().and_then(|text| depth(text, tab_size)) else {
+            continue;
+        };
+        if d >= below {
+            continue;
+        }
+        below = d;
+        if let Some(range) = indent_range_at(rope, i, tab_size, limit)
+            && range.end >= line
+        {
+            out.push(range);
+        }
+    }
+    out
+}
+
 /// The indentation range starting at `line` alone, looking down at most `limit` lines for its end — `None` if it has
 /// none, or goes on further.
 #[must_use]
@@ -404,5 +443,31 @@ mod tests {
         let mut md = FoldRanges::new(4, true);
         md.set_block_ranges([FoldRange::new(0, 1)]);
         assert_eq!(md.all(&d), []);
+    }
+
+    mod around {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            /// What a long text asks line by line agrees with what working out every range gives.
+            #[test]
+            fn the_ranges_around_a_line_found_from_it_are_the_ones_holding_it(
+                lines in proptest::collection::vec(("( {0,3}| {4}| {8}|\t)", "[a-z]{0,3}"), 1..30),
+                at in 0usize..30,
+            ) {
+                let text: Vec<String> = lines.iter().map(|(lead, word)| format!("{lead}{word}")).collect();
+                let rope = Rope::new(&text.join("\n"));
+                let line = at.min(text.len() - 1);
+                let mut holding: Vec<FoldRange> = indent_ranges(&rope, 4)
+                    .into_iter()
+                    .filter(|(s, e)| *s <= line && line <= *e)
+                    .map(|(s, e)| FoldRange::new(s, e))
+                    .collect();
+                holding.sort_by_key(|r| std::cmp::Reverse(r.start));
+                prop_assert_eq!(indent_ranges_around(&rope, line, 4, 100), holding);
+            }
+        }
     }
 }

@@ -11,22 +11,25 @@
 //! [`Effect`] its host carries out (clipboard, saving, the find bar). No pixels but the scroll offset and the measured
 //! cell: a surface multiplies.
 
+mod decor;
 mod frame;
 mod keys;
 mod pane;
 mod settings;
 mod syntax_thread;
 
+pub use decor::{MINIMAP_CELL_PX, MINIMAP_CELLS, MINIMAP_ROW_PX};
 pub use frame::{
-    CursorShape, CursorStatus, Frame, FrameCursor, FrameMark, FrameRow, ImeContext, MarkKind,
-    Stretch, StretchSpan, row_stretches,
+    CursorGlide, CursorShape, CursorStatus, FoldMark, Frame, FrameCursor, FrameMark, FrameRow,
+    ImeContext, MarkKind, MinimapFrame, Stretch, StretchSpan, row_stretches,
 };
 pub use keys::{
     Effect, FindEffect, FoldKey, Held, KeyAction, KeyInput, Platform, VI_CTRL_KEYS,
     editor_key_input, find_key_action, fold_key_action, key_action, typed,
 };
 pub use pane::{
-    KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions, TextInput,
+    GutterHit, KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions,
+    TextInput,
 };
 pub use settings::{
     Autosave, CursorAnimation, EDITOR_THEMES, EditorMode, EditorSettings, FOLLOW_APP_THEME,

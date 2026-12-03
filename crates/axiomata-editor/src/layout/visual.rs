@@ -20,6 +20,7 @@ use crate::commands::RowLayout;
 use crate::document::Document;
 use crate::fold::{FoldState, HiddenLines};
 use crate::multicursor::{Dir, all_selections};
+use crate::position::Selection;
 use crate::rope::Rope;
 
 /// The narrowest a wrapping row may be: below it, a pane too small to read still wraps a word per row.
@@ -104,8 +105,20 @@ impl VisualLayout {
     /// match, an undo, a jump: L10) and `folds` reads the document's changes; then whatever changed is laid out
     /// again.
     pub fn current(&mut self, doc: &mut Document, folds: &mut FoldState) -> Rows<'_> {
+        let cursors = all_selections(doc);
+        self.current_for(doc, folds, &cursors)
+    }
+
+    /// As [`VisualLayout::current`], but the folds that open are those hiding `cursors` — a view's own, where several
+    /// views share one document and it holds another view's cursors just now (Lohe L3d-9).
+    pub fn current_for(
+        &mut self,
+        doc: &mut Document,
+        folds: &mut FoldState,
+        cursors: &[Selection],
+    ) -> Rows<'_> {
         folds.catch_up(doc);
-        for sel in all_selections(doc) {
+        for sel in cursors {
             folds.reveal(doc, sel.head.line);
         }
         let now = BuiltFor {

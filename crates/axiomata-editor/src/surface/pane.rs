@@ -9,27 +9,47 @@
 //! document's changes and move their cursors along. Putting cursors in seals the typing step, so it happens only
 //! when another pane acted last — typing in one pane still merges into one undo step.
 
+use std::collections::HashMap;
 use std::ops::{Range as Bytes, RangeInclusive};
 use std::time::Duration;
 
 use crate::commands::{self, ClipboardText, Command, CommandContext};
 use crate::document::{Document, Follower, Millis};
 use crate::error::EditError;
-use crate::fold::FoldState;
-use crate::layout::{GutterMode, Rows, Run, VisualLayout, WrapOptions, gutter_digits, line_label};
+use crate::fold::{FoldRange, FoldRanges, FoldState, NEAR_SCAN_LINES, indent_ranges_around};
+use crate::layout::{
+    GlideStrength, GutterMode, MAX_STICKY, MinimapInput, Point, Rows, Run, VisualLayout,
+    WrapOptions, gutter_digits, indent_guides, line_label, minimap_layout, on_slider,
+    scroll_for_click, scroll_for_slider, sticky_at,
+};
 use crate::multicursor::map_pos;
 use crate::position::{Pos, Range, Selection, floor_char_boundary};
 use crate::syntax::paint::LineSpanList;
 use crate::syntax::{Highlighter, SpanOptions};
 use crate::text::{display_column, grapheme_count, word_at};
-use crate::{Indent, detect_language, line_comment_for};
+use crate::{Indent, detect_language, is_markdown, line_comment_for};
 
-use super::frame::{
-    CursorShape, CursorStatus, Frame, FrameCursor, FrameMark, FrameRow, ImeContext, MarkKind,
-    row_stretches,
+use super::decor::{
+    Glide, MinimapInk, minimap_frame, minimap_ink, minimap_input, row_guides, sticky_candidates,
 };
-use super::keys::{Effect, KeyAction, KeyInput, key_action, typed};
+use super::frame::MinimapFrame;
+use super::frame::{
+    CursorShape, CursorStatus, FoldMark, Frame, FrameCursor, FrameMark, FrameRow, ImeContext,
+    MarkKind, row_stretches,
+};
+use super::keys::{Effect, FoldKey, KeyAction, KeyInput, fold_key_action, key_action, typed};
 use super::syntax_thread::{SyntaxThread, SyntaxWaker};
+
+/// What the folds of a very long text were found to be near the lines asked about (L3d-11: each is a scan).
+#[derive(Debug, Default)]
+struct FoldMemo {
+    /// The revision and tree they were found for.
+    made_for: (u64, u64),
+    /// The fold starting at a line, or none.
+    starts: HashMap<usize, Option<FoldRange>>,
+    /// The folds holding a line, innermost first.
+    around: HashMap<usize, Vec<FoldRange>>,
+}
 
 /// One file open in the process: its document, shared by every pane on it.
 pub struct OpenFile {
@@ -37,6 +57,12 @@ pub struct OpenFile {
     highlighter: Option<Highlighter>,
     /// The parse on a thread of its own, and its bookmark in the document's changes (L3d-11).
     syntax: Option<(SyntaxThread, Follower)>,
+    /// Where the text can fold: indentation, Markdown headings, the syntax tree's blocks (d2).
+    ranges: FoldRanges,
+    /// Counts the syntax trees put in: colours worked out before a new one are stale.
+    colours: u64,
+    /// Folds a very long text was scanned for, by line: kept for one revision and tree.
+    fold_memo: FoldMemo,
     comment_prefix: Option<&'static str>,
     /// The pane whose cursors the document holds now.
     active: Option<u64>,
@@ -58,6 +84,9 @@ impl std::fmt::Debug for OpenFile {
 
 /// The most cells the view keeps between the cursor and the pane's left or right edge when it scrolls to show it.
 const REVEAL_ROOM: usize = 4;
+
+/// How wide a tab counts when the text's indentation is read for folds: the editors' common width.
+const FOLD_TAB: usize = 4;
 
 /// The longest a parse is waited for when a caller asks to wait ([`OpenFile::settle_syntax`]).
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
@@ -83,6 +112,9 @@ impl OpenFile {
             doc,
             highlighter,
             syntax,
+            ranges: FoldRanges::new(FOLD_TAB, is_markdown(name)),
+            colours: 0,
+            fold_memo: FoldMemo::default(),
             comment_prefix: line_comment_for(name),
             active: None,
             next_pane: 0,
@@ -132,11 +164,65 @@ impl OpenFile {
         highlighter.update(&mut self.doc);
         let changes = self.doc.changes_since(follower);
         thread.send(self.doc.revision(), self.doc.rope().clone(), changes);
-        let Some(tree) = thread.take(wait) else {
+        let Some(fresh) = thread.take(wait) else {
             return false;
         };
-        highlighter.install(tree);
+        highlighter.install(fresh.tree);
+        self.colours += 1;
+        // The blocks of the new tree fold too (worked out on the thread); before the first, indentation alone.
+        self.ranges.set_block_ranges(fresh.folds);
         true
+    }
+
+    /// Whether the text is so long that folds are looked for near the lines asked about, not worked out for all of
+    /// it on every change (`FoldRanges::is_local`).
+    fn folds_are_local(&self) -> bool {
+        FoldRanges::is_local(&self.doc)
+    }
+
+    /// The fold that starts at `line`, if any.
+    pub(crate) fn fold_at(&mut self, line: usize) -> Option<FoldRange> {
+        if !self.folds_are_local() {
+            return self.ranges.at(&self.doc, line);
+        }
+        // Found from the line by scanning: kept until the text or its tree changes, so a glide's frames cost nothing.
+        self.fresh_fold_memo();
+        if let Some(found) = self.fold_memo.starts.get(&line) {
+            return *found;
+        }
+        let found = self.ranges.near(&self.doc, line);
+        self.fold_memo.starts.insert(line, found);
+        found
+    }
+
+    /// The folds that hold `line` (as header or hidden line), innermost first.
+    pub(crate) fn folds_around(&mut self, line: usize) -> Vec<FoldRange> {
+        if !self.folds_are_local() {
+            return self.ranges.around(&self.doc, line);
+        }
+        self.fresh_fold_memo();
+        if let Some(found) = self.fold_memo.around.get(&line) {
+            return found.clone();
+        }
+        let found = indent_ranges_around(self.doc.rope(), line, FOLD_TAB, NEAR_SCAN_LINES);
+        self.fold_memo.around.insert(line, found.clone());
+        found
+    }
+
+    /// Forgets what was found for an older text or tree.
+    fn fresh_fold_memo(&mut self) {
+        let now = (self.doc.revision(), self.colours);
+        if self.fold_memo.made_for != now {
+            self.fold_memo = FoldMemo {
+                made_for: now,
+                ..FoldMemo::default()
+            };
+        }
+    }
+
+    /// Every fold of the text, in order of their start.
+    pub(crate) fn all_folds(&mut self) -> Vec<FoldRange> {
+        self.ranges.all(&self.doc)
     }
 
     /// The document.
@@ -177,6 +263,7 @@ impl OpenFile {
             id,
             sel: Selection::cursor(Pos::new(0, 0)),
             extra: Vec::new(),
+            cursors: vec![Selection::cursor(Pos::new(0, 0))],
             goal: None,
             extra_goals: Vec::new(),
             follower: Some(self.doc.follow()),
@@ -189,6 +276,12 @@ impl OpenFile {
             widest: 0,
             ime_base: (0, 0),
             drag: None,
+            glide: Glide::default(),
+            glide_from: None,
+            sticky_lines: Vec::new(),
+            sticky_height: 0.0,
+            minimap_grab: None,
+            minimap_ink: None,
         }
     }
 
@@ -219,6 +312,10 @@ impl OpenFile {
 
 /// How a pane lays its file out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the editor settings' own switches, one each"
+)]
 pub struct PaneOptions {
     /// Long lines wrap at the pane's width.
     pub wrap: bool,
@@ -230,6 +327,16 @@ pub struct PaneOptions {
     pub brackets: bool,
     /// How the cursor is drawn.
     pub cursor: CursorShape,
+    /// The gutter has a column for fold marks.
+    pub folding: bool,
+    /// The headers of the blocks around the top line stay pinned above the text.
+    pub sticky: bool,
+    /// Guides at every indentation level.
+    pub guides: bool,
+    /// The minimap beside the text.
+    pub minimap: bool,
+    /// How the cursor glides to a new place; `None` jumps (off, or reduced motion).
+    pub glide: Option<GlideStrength>,
 }
 
 impl Default for PaneOptions {
@@ -240,6 +347,11 @@ impl Default for PaneOptions {
             gutter: GutterMode::Absolute,
             brackets: true,
             cursor: CursorShape::Bar,
+            folding: true,
+            sticky: false,
+            guides: false,
+            minimap: false,
+            glide: None,
         }
     }
 }
@@ -267,6 +379,8 @@ pub struct Metrics {
     pub cell_width: f32,
     /// One row's height, px.
     pub row_height: f32,
+    /// The minimap's height, px; 0 without one.
+    pub minimap_height: f32,
 }
 
 /// What a mouse did.
@@ -339,6 +453,8 @@ pub struct Pane {
     id: u64,
     sel: Selection,
     extra: Vec<Selection>,
+    /// `sel` and `extra` in one list: the cursors whose folds open when the rows are laid out (L3d-9).
+    cursors: Vec<Selection>,
     goal: Option<usize>,
     extra_goals: Vec<Option<usize>>,
     follower: Option<Follower>,
@@ -355,6 +471,17 @@ pub struct Pane {
     /// The line the input method's piece came from in the last frame, and where in it the piece began.
     ime_base: (usize, usize),
     drag: Option<Drag>,
+    /// The cursor's glide (d2).
+    glide: Glide,
+    /// Where in the text the cursor was when the glide was last aimed.
+    glide_from: Option<Pos>,
+    /// The header lines pinned in the last frame, and how much of the view they cover, px.
+    sticky_lines: Vec<usize>,
+    sticky_height: f32,
+    /// Where on the minimap's slider a drag holds it, px from its top; `None` while nothing is dragged there.
+    minimap_grab: Option<f32>,
+    /// The minimap's ink of the last frame and what it was worked out for.
+    minimap_ink: Option<(decorate::MinimapKey, MinimapInk)>,
 }
 
 impl Pane {
@@ -418,6 +545,7 @@ impl Pane {
         self.extra = file.doc.extra().to_vec();
         self.goal = file.doc.goal_column();
         self.extra_goals = file.doc.extra_goals().to_vec();
+        self.cursors = self.selections();
         // This pane's own changes are in its cursors already.
         if let Some(follower) = &self.follower {
             file.doc.changes_since(follower);
@@ -453,6 +581,7 @@ impl Pane {
         for sel in &mut self.extra {
             *sel = moved(*sel);
         }
+        self.cursors = self.selections();
     }
 
     /// Runs `command` on the document with this pane's cursors and keeps the main cursor in view.
@@ -468,7 +597,9 @@ impl Pane {
         self.enter(file);
         let page_rows = self.metrics.map_or(1, |m| m.rows.max(1));
         let result = {
-            let rows = self.layout.current(&mut file.doc, &mut self.folds);
+            let rows = self
+                .layout
+                .current_for(&mut file.doc, &mut self.folds, &self.cursors);
             let ctx = CommandContext {
                 tab_size: self.options.tab_size,
                 layout: &rows,
@@ -493,6 +624,10 @@ impl Pane {
         input: &KeyInput,
         now: Millis,
     ) -> Result<KeyOutcome, EditError> {
+        if let Some(fold) = fold_key_action(input) {
+            self.fold_key(file, fold);
+            return Ok(KeyOutcome::Done);
+        }
         match key_action(input) {
             None => Ok(KeyOutcome::Ignored),
             Some(KeyAction::Effect(effect)) => Ok(KeyOutcome::Effect(effect)),
@@ -576,7 +711,9 @@ impl Pane {
         self.enter(file);
         let page_rows = self.metrics.map_or(1, |m| m.rows.max(1));
         let result = {
-            let rows = self.layout.current(&mut file.doc, &mut self.folds);
+            let rows = self
+                .layout
+                .current_for(&mut file.doc, &mut self.folds, &self.cursors);
             let ctx = CommandContext {
                 tab_size: self.options.tab_size,
                 layout: &rows,
@@ -605,7 +742,9 @@ impl Pane {
         // The surface counts cells from what it shows; the text may be scrolled to the right.
         let scrolled = rows_px(self.window().start, 1.0);
         let at = {
-            let rows = self.layout.current(&mut file.doc, &mut self.folds);
+            let rows = self
+                .layout
+                .current_for(&mut file.doc, &mut self.folds, &self.cursors);
             pos_at(rows, mouse.row, mouse.cell + scrolled)
         };
         let line_len = |doc: &Document, line: usize| doc.rope().line(line).map_or(0, str::len);
@@ -737,7 +876,9 @@ impl Pane {
             return;
         }
         let tab_size = self.options.tab_size;
-        let rows = self.layout.current(&mut file.doc, &mut self.folds);
+        let rows = self
+            .layout
+            .current_for(&mut file.doc, &mut self.folds, &self.cursors);
         let total = rows.total_rows();
         let first = first_row.min(total - 1);
         let last = (first + shown).min(total).saturating_sub(1);
@@ -772,6 +913,27 @@ impl Pane {
         self.clamp_scroll(file);
     }
 
+    /// Puts the cursor at the start of `line` (from 0, clamped into the text) and scrolls it to a third of the way
+    /// down the view: a jump from a list of matches, a diagnostic, a line given on opening.
+    pub fn go_to_line(&mut self, file: &mut OpenFile, line: usize) {
+        self.enter(file);
+        let line = line.min(file.doc.rope().line_count() - 1);
+        file.doc
+            .set_selection(Selection::cursor(Pos::new(line, 0)), false);
+        self.leave(file);
+        let row = self
+            .layout
+            .current_for(&mut file.doc, &mut self.folds, &self.cursors)
+            .cursor_cell(self.sel.head)
+            .row;
+        // A third down, and at least below the headers that may stick above it.
+        let third = self.metrics.map_or(0, |m| {
+            (m.rows / 3).max(MAX_STICKY.min(m.rows.saturating_sub(1)))
+        });
+        self.scroll = rows_px(row.saturating_sub(third), self.row_height());
+        self.clamp_scroll(file);
+    }
+
     fn row_height(&self) -> f32 {
         self.metrics.map_or(1.0, |m| m.row_height.max(1.0))
     }
@@ -780,7 +942,7 @@ impl Pane {
     fn clamp_scroll(&mut self, file: &mut OpenFile) {
         let total = self
             .layout
-            .current(&mut file.doc, &mut self.folds)
+            .current_for(&mut file.doc, &mut self.folds, &self.cursors)
             .total_rows();
         let max = rows_px(total.saturating_sub(1), self.row_height());
         self.scroll = self.scroll.clamp(0.0, max);
@@ -795,8 +957,9 @@ impl Pane {
         let top = rows_px(row, height);
         let bottom = rows_px(row + 1, height);
         let view = rows_px(m.rows.max(1), height);
-        if top < self.scroll {
-            self.scroll = top;
+        // Above the headers pinned over the text counts as out of view too.
+        if top < self.scroll + self.sticky_height {
+            self.scroll = (top - self.sticky_height).max(0.0);
         } else if bottom > self.scroll + view {
             self.scroll = bottom - view;
         }
@@ -805,7 +968,7 @@ impl Pane {
     fn reveal_cursor(&mut self, file: &mut OpenFile) {
         let at = self
             .layout
-            .current(&mut file.doc, &mut self.folds)
+            .current_for(&mut file.doc, &mut self.folds, &self.cursors)
             .cursor_cell(self.sel.head);
         self.reveal_row(at.row);
         self.reveal_cell(at.cell);
@@ -828,7 +991,9 @@ impl Pane {
         let options = self.options;
         self.fit_scroll_x(file, first_row, shown);
         let window = self.window();
-        let rows = self.layout.current(&mut file.doc, &mut self.folds);
+        let rows = self
+            .layout
+            .current_for(&mut file.doc, &mut self.folds, &self.cursors);
         let total_rows = rows.total_rows();
         let first_row = first_row.min(total_rows - 1);
         let last_row = (first_row + shown).min(total_rows).saturating_sub(1);
@@ -871,22 +1036,7 @@ impl Pane {
         let marks = if shown == 0 {
             Vec::new()
         } else {
-            selections
-                .iter()
-                .filter(|sel| !sel.is_cursor())
-                .flat_map(|sel| rows.selection_runs(sel.range(), first_row, last_row))
-                .filter_map(|run| {
-                    let (from, to) = (run.from.max(window.start), run.to.min(window.end));
-                    (from < to).then(|| FrameMark {
-                        run: Run {
-                            row: run.row,
-                            from: from - window.start,
-                            to: to - window.start,
-                        },
-                        kind: MarkKind::Selection,
-                    })
-                })
-                .collect()
+            selection_marks(rows, &selections, first_row..=last_row, &window)
         };
         let line_text = rows.line_text(head.line);
         let (ime, ime_base) = ime_context(line_text, self.sel);
@@ -900,7 +1050,7 @@ impl Pane {
                 .map(|sel| selected_chars(rows, sel.range()))
                 .sum(),
         };
-        Frame {
+        let mut frame = Frame {
             first_row,
             offset,
             total_rows,
@@ -910,7 +1060,11 @@ impl Pane {
             marks,
             ime,
             status,
-        }
+            folding: options.folding,
+            ..Frame::default()
+        };
+        self.decorate(file, &mut frame, &window);
+        frame
     }
 }
 
@@ -947,7 +1101,33 @@ fn frame_rows(
                 ),
                 gutter,
                 current: slice.line == cursor_line,
+                ..FrameRow::default()
             }
+        })
+        .collect()
+}
+
+/// The selected runs of `selections` on the rows `shown`, cut to the cells `window` and counted from its left edge.
+fn selection_marks(
+    rows: Rows<'_>,
+    selections: &[Selection],
+    shown: RangeInclusive<usize>,
+    window: &Bytes<usize>,
+) -> Vec<FrameMark> {
+    selections
+        .iter()
+        .filter(|sel| !sel.is_cursor())
+        .flat_map(|sel| rows.selection_runs(sel.range(), *shown.start(), *shown.end()))
+        .filter_map(|run| {
+            let (from, to) = (run.from.max(window.start), run.to.min(window.end));
+            (from < to).then(|| FrameMark {
+                run: Run {
+                    row: run.row,
+                    from: from - window.start,
+                    to: to - window.start,
+                },
+                kind: MarkKind::Selection,
+            })
         })
         .collect()
 }
@@ -1071,6 +1251,10 @@ fn whole_rows(px: f32, height: f32) -> usize {
 fn whole_cells(v: f32) -> usize {
     v.floor().max(0.0) as usize
 }
+
+#[path = "pane_decor.rs"]
+mod decorate;
+pub use decorate::GutterHit;
 
 #[cfg(test)]
 #[path = "pane_tests.rs"]

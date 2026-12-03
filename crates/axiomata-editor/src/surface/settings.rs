@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::detect::{Indent, IndentKind};
-use crate::layout::GutterMode;
+use crate::layout::{GlideStrength, GutterMode};
 
 use super::frame::CursorShape;
 use super::pane::PaneOptions;
@@ -441,6 +441,15 @@ impl EditorSettings {
             gutter: self.line_numbers.gutter(),
             brackets: self.bracket_colors,
             cursor: CursorShape::Bar,
+            folding: true,
+            sticky: self.sticky_scroll,
+            guides: self.indent_guides,
+            minimap: self.minimap,
+            glide: match self.cursor_animation {
+                CursorAnimation::Off => None,
+                CursorAnimation::Subtle => Some(GlideStrength::Subtle),
+                CursorAnimation::Strong => Some(GlideStrength::Strong),
+            },
         }
     }
 

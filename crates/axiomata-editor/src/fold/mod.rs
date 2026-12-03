@@ -10,6 +10,7 @@ pub(crate) mod state;
 
 pub use ranges::{
     FoldRanges, LOCAL_LINES, NEAR_SCAN_LINES, heading_ranges, indent_range_at, indent_ranges,
+    indent_ranges_around,
 };
 pub use state::FoldState;
 

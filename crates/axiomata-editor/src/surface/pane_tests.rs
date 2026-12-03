@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 use crate::IndentKind;
 use crate::syntax::{PaintToken, SyntaxToken};
@@ -16,6 +18,7 @@ fn metrics(rows: usize, cells: usize) -> Metrics {
         cells,
         cell_width: 8.0,
         row_height: 20.0,
+        minimap_height: 0.0,
     }
 }
 
@@ -703,6 +706,343 @@ fn a_pane_scrolled_past_a_text_another_pane_shortened_comes_back() {
     file.close_pane(b);
 }
 
+// ---- d2: folds, sticky headers, guides, minimap, glide ----
+
+/// A text with blocks: `outer` holds `inner` (lines 1–3) and `tail`; then `last`.
+const BLOCKS: &str = "outer\n    inner\n        a\n        b\n    tail\nlast";
+
+fn with(options: PaneOptions, text: &str, rows: usize) -> (OpenFile, Pane) {
+    let mut file = OpenFile::new("a.txt", text, SPACES);
+    let mut pane = file.open_pane(options);
+    pane.resize(&mut file, metrics(rows, 80));
+    (file, pane)
+}
+
+fn fold_key(k: &str) -> KeyInput {
+    let mut input = KeyInput::new(k);
+    input.meta = true;
+    input.alt = true;
+    input
+}
+
+#[test]
+fn fold_marks_show_where_a_block_starts_and_a_folded_one_counts_its_lines() {
+    let (mut file, mut pane) = with(PaneOptions::default(), BLOCKS, 10);
+    let frame = pane.frame(&mut file);
+    assert!(frame.folding);
+    let marks: Vec<_> = frame.rows.iter().map(|r| r.fold).collect();
+    assert_eq!(
+        marks,
+        [
+            Some(FoldMark::Open),
+            Some(FoldMark::Open),
+            None,
+            None,
+            None,
+            None
+        ]
+    );
+    pane.gutter(&mut file, 1, GutterHit::Fold);
+    let frame = pane.frame(&mut file);
+    assert_eq!(frame.rows[1].fold, Some(FoldMark::Closed));
+    assert_eq!(frame.rows[1].folded, Some(2));
+    assert_eq!(row_text(&frame.rows[2]), "    tail");
+    // The mark after the line opens it again.
+    pane.fold_pill(&mut file, 1);
+    assert_eq!(pane.frame(&mut file).rows.len(), 6);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_fold_keys_fold_around_the_cursor_and_keep_it_on_the_header() {
+    let (mut file, mut pane) = with(PaneOptions::default(), BLOCKS, 10);
+    // The cursor on "a", inside `inner`.
+    pane.mouse(&mut file, click(2, 9.0, 1));
+    pane.key(&mut file, &fold_key("["), Millis(0)).unwrap();
+    assert_eq!(pane.selection().head.line, 1);
+    assert_eq!(pane.frame(&mut file).total_rows, 4);
+    pane.key(&mut file, &fold_key("]"), Millis(0)).unwrap();
+    assert_eq!(pane.frame(&mut file).total_rows, 6);
+    pane.key(&mut file, &fold_key("0"), Millis(0)).unwrap();
+    assert_eq!(pane.frame(&mut file).total_rows, 2);
+    assert_eq!(pane.selection().head.line, 0);
+    let saved = pane.saved_folds(&mut file);
+    pane.key(&mut file, &fold_key("j"), Millis(0)).unwrap();
+    assert_eq!(pane.frame(&mut file).total_rows, 6);
+    pane.restore_folds(&mut file, &saved);
+    assert_eq!(pane.frame(&mut file).total_rows, 2);
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_click_on_a_line_number_selects_the_line() {
+    let (mut file, mut pane) = with(PaneOptions::default(), BLOCKS, 10);
+    pane.gutter(&mut file, 1, GutterHit::Number);
+    assert_eq!(
+        pane.selection(),
+        Selection {
+            anchor: Pos::new(1, 0),
+            head: Pos::new(2, 0)
+        }
+    );
+    file.close_pane(pane);
+}
+
+#[test]
+fn guides_run_at_each_indentation_level_and_the_cursors_block_is_stronger() {
+    let options = PaneOptions {
+        guides: true,
+        ..PaneOptions::default()
+    };
+    let (mut file, mut pane) = with(options, BLOCKS, 10);
+    pane.mouse(&mut file, click(2, 9.0, 1));
+    let frame = pane.frame(&mut file);
+    assert_eq!(frame.rows[2].guides, [0, 4]);
+    // The cursor is in `inner` (header indented by 4): its guide is the strong one, in its lines only.
+    assert_eq!(frame.rows[2].active_guide, Some(4));
+    assert_eq!(frame.rows[3].active_guide, Some(4));
+    assert_eq!(frame.rows[4].active_guide, None);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_header_of_a_block_scrolled_past_sticks_above_the_text() {
+    let mut text = String::from("fn outer() {\n");
+    for n in 0..40 {
+        let _ = writeln!(text, "    let x{n} = {n};");
+    }
+    text.push_str("}\nafter\n");
+    let options = PaneOptions {
+        sticky: true,
+        ..PaneOptions::default()
+    };
+    let (mut file, mut pane) = with(options, &text, 10);
+    assert_eq!(pane.frame(&mut file).sticky.len(), 0);
+    pane.scroll_to_row(&mut file, 10.0);
+    let frame = pane.frame(&mut file);
+    assert_eq!(frame.sticky.len(), 1);
+    assert_eq!(row_text(&frame.sticky[0]), "fn outer() {");
+    assert_eq!(frame.sticky[0].gutter.as_deref(), Some("1"));
+    // A click on it goes there.
+    pane.sticky_click(&mut file, 0);
+    assert_eq!(pane.selection().head, Pos::new(0, 0));
+    assert!(pane.scroll().abs() < f32::EPSILON);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_minimap_shows_the_rows_ink_and_moves_the_text_when_dragged() {
+    let lines: Vec<String> = (0..300).map(|n| format!("    word {n}")).collect();
+    let options = PaneOptions {
+        minimap: true,
+        ..PaneOptions::default()
+    };
+    let mut file = OpenFile::new("a.txt", &lines.join("\n"), SPACES);
+    let mut pane = file.open_pane(options);
+    pane.resize(
+        &mut file,
+        Metrics {
+            minimap_height: 200.0,
+            ..metrics(10, 80)
+        },
+    );
+    let frame = pane.frame(&mut file);
+    let minimap = frame.minimap.unwrap();
+    // 200 px of 2 px rows, and one more partly.
+    assert!(minimap.rows.len() >= 100);
+    assert_eq!(minimap.rows[0][0].from, 4);
+    assert_eq!(minimap.rows[0][0].to, 8);
+    assert!(minimap.slider_top.abs() < f32::EPSILON);
+    // Pressing beside the slider, low down, scrolls the text there; dragging carries it along.
+    pane.minimap_pointer(&mut file, MouseKind::Down, 150.0);
+    let after_click = pane.scroll();
+    assert!(after_click > 0.0);
+    pane.minimap_pointer(&mut file, MouseKind::Drag, 170.0);
+    assert!(pane.scroll() > after_click);
+    pane.minimap_pointer(&mut file, MouseKind::Up, 170.0);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_cursor_glides_to_its_new_place_frame_by_frame() {
+    let options = PaneOptions {
+        glide: Some(crate::layout::GlideStrength::Strong),
+        ..PaneOptions::default()
+    };
+    let (mut file, mut pane) = with(options, "abcdef\nghijkl", 10);
+    assert!(pane.frame(&mut file).glide.is_none());
+    pane.key(&mut file, &press("ArrowDown"), Millis(0)).unwrap();
+    let frame = pane.frame(&mut file);
+    let glide = frame.glide.unwrap();
+    assert_eq!(glide.head, (0.0, 0.0));
+    assert!(pane.animating());
+    let mut ticks = 0;
+    while pane.tick(8.0) {
+        ticks += 1;
+        let head = pane.frame(&mut file).glide.map(|g| g.head.1);
+        assert!(head.is_none_or(|y| (0.0..=20.0).contains(&y)));
+        assert!(ticks < 500);
+    }
+    assert!(pane.frame(&mut file).glide.is_none());
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_fold_in_one_pane_stays_closed_when_another_panes_cursor_is_inside_it() {
+    let (mut file, mut a) = with(PaneOptions::default(), BLOCKS, 10);
+    let mut b = file.open_pane(PaneOptions::default());
+    b.resize(&mut file, metrics(10, 80));
+    b.gutter(&mut file, 1, GutterHit::Fold);
+    assert_eq!(b.frame(&mut file).total_rows, 4);
+    // A's cursor goes inside B's fold: A's own view of it has no fold to open, and B's stays closed.
+    a.mouse(&mut file, click(2, 9.0, 1));
+    assert_eq!(a.frame(&mut file).total_rows, 6);
+    assert_eq!(b.frame(&mut file).total_rows, 4);
+    file.close_pane(a);
+    file.close_pane(b);
+}
+
+#[test]
+fn folding_with_a_second_cursor_inside_keeps_one_cursor_on_the_header() {
+    let (mut file, mut pane) = with(PaneOptions::default(), BLOCKS, 10);
+    pane.mouse(&mut file, click(1, 4.0, 1));
+    pane.key(&mut file, &fold_key("ArrowDown"), Millis(0))
+        .unwrap();
+    assert_eq!(pane.selections().len(), 2);
+    pane.gutter(&mut file, 1, GutterHit::Fold);
+    assert_eq!(pane.frame(&mut file).total_rows, 4);
+    assert_eq!(pane.selections().len(), 1);
+    assert_eq!(pane.selection().head.line, 1);
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_click_on_an_inner_pinned_header_puts_its_line_right_under_the_outer_one() {
+    let mut text = String::from("fn outer() {\n    if x {\n");
+    for n in 0..40 {
+        let _ = writeln!(text, "        let x{n} = {n};");
+    }
+    text.push_str("    }\n}\n");
+    let options = PaneOptions {
+        sticky: true,
+        ..PaneOptions::default()
+    };
+    let (mut file, mut pane) = with(options, &text, 10);
+    pane.scroll_to_row(&mut file, 20.0);
+    assert_eq!(pane.frame(&mut file).sticky.len(), 2);
+    pane.sticky_click(&mut file, 1);
+    assert_eq!(pane.selection().head.line, 1);
+    let frame = pane.frame(&mut file);
+    // The outer header stays pinned over row 0; the inner one's own line is row 1, just under it.
+    assert_eq!(frame.first_row, 0);
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_drag_after_a_click_beside_the_minimap_slider_carries_on_without_a_jump() {
+    let lines: Vec<String> = (0..600).map(|n| format!("line {n}")).collect();
+    let options = PaneOptions {
+        minimap: true,
+        ..PaneOptions::default()
+    };
+    let mut file = OpenFile::new("a.txt", &lines.join("\n"), SPACES);
+    let mut pane = file.open_pane(options);
+    pane.resize(
+        &mut file,
+        Metrics {
+            minimap_height: 200.0,
+            ..metrics(10, 80)
+        },
+    );
+    pane.minimap_pointer(&mut file, MouseKind::Down, 150.0);
+    let clicked = pane.scroll();
+    pane.minimap_pointer(&mut file, MouseKind::Drag, 150.0);
+    assert!((pane.scroll() - clicked).abs() < 1.0);
+    // A hover while held does not end the drag.
+    pane.minimap_pointer(&mut file, MouseKind::Move, 160.0);
+    pane.minimap_pointer(&mut file, MouseKind::Drag, 170.0);
+    assert!(pane.scroll() > clicked);
+    pane.minimap_pointer(&mut file, MouseKind::Up, 170.0);
+    file.close_pane(pane);
+}
+
+#[test]
+fn the_minimap_follows_the_bracket_colours_switch() {
+    let options = PaneOptions {
+        minimap: true,
+        ..PaneOptions::default()
+    };
+    let mut file = OpenFile::new("main.rs", "fn main() { let x = (1); }\n", SPACES);
+    let mut pane = file.open_pane(options);
+    pane.resize(
+        &mut file,
+        Metrics {
+            minimap_height: 100.0,
+            ..metrics(10, 80)
+        },
+    );
+    file.settle_syntax();
+    let with_brackets = pane.frame(&mut file).minimap.unwrap();
+    pane.set_options(PaneOptions {
+        brackets: false,
+        ..options
+    });
+    let without = pane.frame(&mut file).minimap.unwrap();
+    assert_ne!(with_brackets.rows, without.rows);
+    file.close_pane(pane);
+    drop(file.close());
+}
+
+#[test]
+fn a_very_long_text_folds_and_pins_from_what_is_near() {
+    let mut text = String::new();
+    for n in 0..20_000 {
+        let _ = writeln!(text, "fn f{n}() {{\n    let a = 1;\n    a\n}}");
+    }
+    let options = super::super::settings::EditorSettings::default().pane_options("big.rs");
+    let mut file = OpenFile::new("big.rs", &text, SPACES);
+    let mut pane = file.open_pane(options);
+    pane.resize(
+        &mut file,
+        Metrics {
+            minimap_height: 400.0,
+            ..metrics(30, 80)
+        },
+    );
+    pane.go_to_line(&mut file, 40_001);
+    let frame = pane.frame(&mut file);
+    assert!(frame.rows.iter().any(|r| r.fold == Some(FoldMark::Open)));
+    pane.key(&mut file, &fold_key("["), Millis(0)).unwrap();
+    let frame = pane.frame(&mut file);
+    assert!(frame.rows.iter().any(|r| r.fold == Some(FoldMark::Closed)));
+    file.close_pane(pane);
+    drop(file.close());
+}
+
+#[test]
+fn going_to_a_line_opens_a_fold_over_it_and_keeps_inside_the_text() {
+    let (mut file, mut pane) = with(PaneOptions::default(), BLOCKS, 10);
+    pane.gutter(&mut file, 1, GutterHit::Fold);
+    pane.go_to_line(&mut file, 2);
+    assert_eq!(pane.frame(&mut file).total_rows, 6);
+    assert_eq!(pane.selection().head, Pos::new(2, 0));
+    pane.go_to_line(&mut file, 1_000);
+    assert_eq!(pane.selection().head.line, 5);
+    let (mut one, mut alone) = with(PaneOptions::default(), "", 10);
+    alone.go_to_line(&mut one, 3);
+    assert_eq!(alone.selection().head, Pos::new(0, 0));
+    file.close_pane(pane);
+    one.close_pane(alone);
+}
+
+#[test]
+fn the_settings_turn_the_decorations_on() {
+    let settings = super::super::settings::EditorSettings::default();
+    let options = settings.pane_options("main.rs");
+    assert!(options.folding && options.sticky && options.guides && options.minimap);
+    assert_eq!(options.glide, Some(crate::layout::GlideStrength::Strong));
+}
+
 mod random {
     use proptest::prelude::*;
 
@@ -717,9 +1057,18 @@ mod random {
         Mouse(u8, usize, f32, u8, bool),
         Scroll(f32),
         Resize(usize, usize, bool),
+        Gutter(usize, bool),
+        Pill(usize),
+        Sticky(usize),
+        Minimap(u8, f32),
+        Tick(f32),
     }
 
-    const KEYS: [&str; 18] = [
+    const KEYS: [&str; 22] = [
+        "[",
+        "]",
+        "0",
+        "j",
         "ArrowLeft",
         "ArrowRight",
         "ArrowUp",
@@ -751,6 +1100,11 @@ mod random {
             ),
             (-500.0f32..500.0).prop_map(Act::Scroll),
             (0usize..12, 0usize..30, any::<bool>()).prop_map(|(r, c, w)| Act::Resize(r, c, w)),
+            (0usize..40, any::<bool>()).prop_map(|(r, fold)| Act::Gutter(r, fold)),
+            (0usize..40).prop_map(Act::Pill),
+            (0usize..6).prop_map(Act::Sticky),
+            (0u8..4, -10.0f32..60.0).prop_map(|(k, y)| Act::Minimap(k, y)),
+            (0.0f32..40.0).prop_map(Act::Tick),
         ]
     }
 
@@ -803,6 +1157,28 @@ mod random {
                 });
                 pane.resize(file, metrics(*rows, *cells));
             }
+            Act::Gutter(row, fold) => {
+                let hit = if *fold {
+                    GutterHit::Fold
+                } else {
+                    GutterHit::Number
+                };
+                pane.gutter(file, *row, hit);
+            }
+            Act::Pill(row) => pane.fold_pill(file, *row),
+            Act::Sticky(index) => pane.sticky_click(file, *index),
+            Act::Minimap(kind, y) => {
+                let kind = [
+                    MouseKind::Down,
+                    MouseKind::Drag,
+                    MouseKind::Up,
+                    MouseKind::Move,
+                ][usize::from(*kind)];
+                pane.minimap_pointer(file, kind, *y);
+            }
+            Act::Tick(dt) => {
+                let _ = pane.tick(*dt);
+            }
         }
     }
 
@@ -849,9 +1225,16 @@ mod random {
             let mut file = OpenFile::new("x.rs", &start, SPACES);
             let opened = file.document().text_for_save();
             let mut a = file.open_pane(PaneOptions::default());
-            let mut b = file.open_pane(PaneOptions { wrap: true, ..PaneOptions::default() });
+            let mut b = file.open_pane(PaneOptions {
+                wrap: true,
+                sticky: true,
+                guides: true,
+                minimap: true,
+                glide: Some(crate::layout::GlideStrength::Strong),
+                ..PaneOptions::default()
+            });
             a.resize(&mut file, metrics(5, 20));
-            b.resize(&mut file, metrics(3, 8));
+            b.resize(&mut file, Metrics { minimap_height: 30.0, ..metrics(3, 8) });
             for (step, (on_b, act)) in acts.iter().enumerate() {
                 let now = Millis(step as u64 * 5000);
                 let pane = if *on_b { &mut b } else { &mut a };

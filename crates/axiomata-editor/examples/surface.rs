@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use axiomata_editor::surface::{
-    KeyInput, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions, TextInput, row_stretches,
+    EditorSettings, KeyInput, Metrics, Mouse, MouseKind, OpenFile, Pane, TextInput, row_stretches,
 };
 use axiomata_editor::{Indent, IndentKind, Millis};
 
@@ -39,6 +39,7 @@ fn metrics() -> Metrics {
         cells: 160,
         cell_width: 8.4,
         row_height: 21.0,
+        minimap_height: 1200.0,
     }
 }
 
@@ -83,7 +84,8 @@ impl Times {
 fn open(name: &str, text: &str) -> (OpenFile, Pane, Duration) {
     let started = Instant::now();
     let mut file = OpenFile::new(name, text, FALLBACK);
-    let mut pane = file.open_pane(PaneOptions::default());
+    // Everything on, as the default settings have it: folds, sticky headers, guides, minimap, glide.
+    let mut pane = file.open_pane(EditorSettings::default().pane_options(name));
     pane.resize(&mut file, metrics());
     let _ = pane.frame(&mut file);
     (file, pane, started.elapsed())
