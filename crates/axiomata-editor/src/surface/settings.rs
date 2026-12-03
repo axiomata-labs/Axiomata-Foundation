@@ -446,6 +446,7 @@ impl EditorSettings {
             guides: self.indent_guides,
             minimap: self.minimap,
             inline_problems: self.diagnostics_inline,
+            vi: self.mode == EditorMode::Vi,
             glide: match self.cursor_animation {
                 CursorAnimation::Off => None,
                 CursorAnimation::Subtle => Some(GlideStrength::Subtle),

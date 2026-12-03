@@ -19,6 +19,7 @@ mod lsp_menus;
 mod pane;
 mod settings;
 mod syntax_thread;
+mod vi_keys;
 
 pub use decor::{MINIMAP_CELL_PX, MINIMAP_CELLS, MINIMAP_ROW_PX};
 pub use frame::{
@@ -36,7 +37,8 @@ pub use lsp_menus::{
 };
 pub use pane::{
     FindView, GutterHit, HOVER_GRACE_MS, HOVER_MS, KeyOutcome, LONG_LINE, LspDo, Metrics, Mouse,
-    MouseKind, OpenFile, Pane, PaneOptions, RESOLVE_WAIT_MS, TRAIL_MS, TextInput,
+    MouseKind, OpenFile, Pane, PaneOptions, RESOLVE_WAIT_MS, TRAIL_MS, TextInput, ViHost,
+    ViKeyOutcome,
 };
 pub use settings::{
     Autosave, CursorAnimation, EDITOR_THEMES, EditorMode, EditorSettings, FOLLOW_APP_THEME,
@@ -44,3 +46,4 @@ pub use settings::{
     language_list, usable_family_name,
 };
 pub use syntax_thread::SyntaxWaker;
+pub use vi_keys::{ViKeyDecision, vi_key_for};

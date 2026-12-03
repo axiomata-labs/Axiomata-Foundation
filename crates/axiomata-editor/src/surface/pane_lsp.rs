@@ -491,7 +491,7 @@ impl Pane {
     }
 
     /// F8 / ⇧F8: the cursor goes to the next problem, or the one before; round at the ends.
-    fn go_to_problem(&mut self, file: &mut OpenFile, forward: bool) {
+    pub(super) fn go_to_problem(&mut self, file: &mut OpenFile, forward: bool) {
         let Some(lsp) = &file.lsp else {
             return;
         };
@@ -1312,6 +1312,38 @@ impl Pane {
     /// What the host has to tell of the language server's work (edits it could not make), shown as the pane's own.
     pub fn lsp_say(&mut self, note: LspNote) {
         self.lsp.note = Some(note);
+    }
+
+    /// Vi's `gra` / `:action`: the code actions for `range`, or at the cursor.
+    pub(super) fn ask_actions(&mut self, file: &OpenFile, range: Option<Range>) {
+        if file.lsp.as_ref().is_some_and(|l| l.caps.code_actions) {
+            let range = range.unwrap_or_else(|| self.sel.range());
+            self.lsp.queue.push(Ask::Actions {
+                range,
+                anchor: range.start,
+                fix: None,
+            });
+        } else {
+            self.lsp.note = Some(if file.lsp.is_some() {
+                LspNote::ServerHasNoActions
+            } else {
+                LspNote::NoServer
+            });
+        }
+    }
+
+    /// Vi's `:format`.
+    pub(super) fn ask_format(&mut self, file: &OpenFile) {
+        if file.lsp.is_some() {
+            self.lsp.queue.push(Ask::Format);
+        } else {
+            self.lsp.note = Some(LspNote::NoServer);
+        }
+    }
+
+    /// Whether a menu or list of the language server's takes the keys now.
+    pub(super) fn lsp_menu_open(&self) -> bool {
+        self.lsp.completion.is_open() || self.lsp.actions.is_open() || self.lsp.places.is_some()
     }
 
     /// Keyboard hover (Vi's `K`, a host's key): what is known at the cursor.

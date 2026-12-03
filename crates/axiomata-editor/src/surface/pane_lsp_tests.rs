@@ -630,16 +630,15 @@ fn a_new_card_after_leaving_one_with_fix_stays() {
         alt: false,
         primary: false,
     };
-    let hover_at =
-        |pane: &mut Pane, file: &mut OpenFile, fake: &mut Fake, cell: f32, t: u64| {
-            pane.mouse(file, rest(cell));
-            let _ = pane.lsp(file, &mut fake.client, Millis(t));
-            let _ = pane.lsp(file, &mut fake.client, Millis(t + HOVER_MS));
-            let events = fake.answer("textDocument/hover", &json!({ "contents": "note" }));
-            for event in &events {
-                let _ = pane.lsp_event(file, &mut fake.client, event, Millis(t + HOVER_MS));
-            }
-        };
+    let hover_at = |pane: &mut Pane, file: &mut OpenFile, fake: &mut Fake, cell: f32, t: u64| {
+        pane.mouse(file, rest(cell));
+        let _ = pane.lsp(file, &mut fake.client, Millis(t));
+        let _ = pane.lsp(file, &mut fake.client, Millis(t + HOVER_MS));
+        let events = fake.answer("textDocument/hover", &json!({ "contents": "note" }));
+        for event in &events {
+            let _ = pane.lsp_event(file, &mut fake.client, event, Millis(t + HOVER_MS));
+        }
+    };
     hover_at(&mut pane, &mut file, &mut fake, 6.0, 0);
     assert!(matches!(
         &pane.frame(&mut file).popups[0].body,

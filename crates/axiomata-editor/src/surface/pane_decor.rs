@@ -81,6 +81,7 @@ impl Pane {
         marks.append(&mut frame.marks);
         marks.extend(self.snippet_marks(file, shown.clone(), window));
         frame.marks = marks;
+        self.vi_decorate(file, frame, &shown, window);
         self.lsp_decorate(file, frame, &lines, shown, window);
         self.show_trail(file, frame);
         self.aim_glide(file, frame, &metrics, window);

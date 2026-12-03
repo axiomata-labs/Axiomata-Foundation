@@ -52,6 +52,8 @@ pub struct Frame {
     pub popups: Vec<Popup>,
     /// ⌘ is held over a symbol: it is a link (marked [`MarkKind::Link`]) and the pointer a hand.
     pub pointer_link: bool,
+    /// Vi's mode, a half-typed command, a recording, the command line and its message, while the pane is in Vi (d5).
+    pub vi: Option<crate::vi::ViStatus>,
 }
 
 /// One row on screen.

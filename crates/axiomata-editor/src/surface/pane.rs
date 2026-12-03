@@ -298,6 +298,7 @@ impl OpenFile {
             // A trail from before this pane was opened is not shown in it.
             trail_seen: self.trail_count,
             lsp: language::LspPane::default(),
+            vi: None,
         }
     }
 
@@ -307,6 +308,9 @@ impl OpenFile {
             self.doc.unfollow(follower);
         }
         pane.folds.stop_following(&mut self.doc);
+        if let Some(vi) = pane.vi.take() {
+            vi.close(&mut self.doc);
+        }
         if let Some(session) = pane.snippet.take() {
             session.end(&mut self.doc);
         }
@@ -359,6 +363,8 @@ pub struct PaneOptions {
     pub glide: Option<GlideStrength>,
     /// The worst problem's message after its line's text (d4).
     pub inline_problems: bool,
+    /// Vi takes the keys ([`Pane::vi_key`]).
+    pub vi: bool,
 }
 
 impl Default for PaneOptions {
@@ -375,6 +381,7 @@ impl Default for PaneOptions {
             minimap: false,
             glide: None,
             inline_problems: false,
+            vi: false,
         }
     }
 }
@@ -519,6 +526,8 @@ pub struct Pane {
     trail_seen: u64,
     /// The language server's menus, cards and requests of this pane (d4).
     lsp: language::LspPane,
+    /// Vi, while the options say so (d5).
+    vi: Option<crate::vi::ViMachine>,
 }
 
 impl Pane {
@@ -812,6 +821,7 @@ impl Pane {
             self.drag = None;
             file.doc.set_selection(Selection::cursor(at), false);
             self.leave(file);
+            self.vi_follow_mouse(file);
             self.ask_locations(LocationKind::Definition, at);
             return;
         }
@@ -886,6 +896,7 @@ impl Pane {
             MouseKind::Up | MouseKind::Move => {}
         }
         self.leave(file);
+        self.vi_follow_mouse(file);
         if mouse.kind == MouseKind::Drag {
             self.reveal_row(mouse.row);
             self.clamp_scroll(file);
@@ -1050,6 +1061,8 @@ impl Pane {
 
     /// The picture of the pane as it is now.
     pub fn frame(&mut self, file: &mut OpenFile) -> Frame {
+        // Vi starts, or ends (closing an Insert session's undo group), as soon as the options say so.
+        self.vi_ready(file);
         self.catch_up(file);
         // A tree the parse thread finished since the last frame (L3d-11); never waited for.
         file.sync_syntax(Duration::ZERO);
@@ -1333,6 +1346,11 @@ mod decorate;
 pub use decorate::GutterHit;
 
 pub use language::{HOVER_GRACE_MS, HOVER_MS, LspDo, RESOLVE_WAIT_MS};
+
+pub use modal::{ViHost, ViKeyOutcome};
+
+#[path = "pane_vi.rs"]
+mod modal;
 
 #[path = "pane_lsp.rs"]
 mod language;
