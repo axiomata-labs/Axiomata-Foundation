@@ -1,6 +1,6 @@
 //! One open file: the rules around the editor's text (Axiomata-OS `docs/plans/editor.md` F8–F10, W4, W13, L11).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::disk::{Disk, DiskText, Kept, Version};
 
@@ -13,7 +13,7 @@ pub const DRAFT_ROOT: &str = "new-note";
 pub const DRAFT_REL: &str = "Untitled.md";
 
 /// What the editor shows above the text, if anything.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "FileBanner"))]
 pub enum Banner {
@@ -47,7 +47,7 @@ pub enum Banner {
 }
 
 /// What a [`Banner::Failed`] was doing, for the sentence around its error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum FailedAction {
@@ -58,7 +58,7 @@ pub enum FailedAction {
 }
 
 /// How a save went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "SaveResult"))]
 pub enum SaveOutcome {

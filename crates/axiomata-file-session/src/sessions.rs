@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::disk::{Disk, DiskText, Version};
 use crate::memory::FileRef;
@@ -12,15 +12,13 @@ use crate::paths::{is_under, renamed_path};
 use crate::session::{Banner, ChangeKind, FileSession};
 
 /// A session's id, handed to the editor at open; a hand-over from one editor to another passes it along.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileSessionId(pub u64);
 
 /// What the editor shows of its session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileSessionView {
     /// The session.
@@ -335,5 +333,56 @@ mod tests {
         let _ = disk
             .read("workspace", "a.md")
             .map(|f| assert_eq!(f.version, version_of("a")));
+    }
+
+    #[test]
+    fn a_view_and_a_save_outcome_read_back_as_they_were_written() {
+        let banners = [
+            None,
+            Some(Banner::Recovery {
+                saved_at: "2026-12-03T09:00:00Z".into(),
+                changed_since: true,
+            }),
+            Some(Banner::External {
+                confirm_reload: false,
+            }),
+            Some(Banner::ConfirmOverwrite),
+            Some(Banner::Deleted),
+            Some(Banner::Reloaded),
+            Some(Banner::Failed {
+                action: crate::session::FailedAction::Save,
+                error: "disk full".into(),
+            }),
+        ];
+        for banner in banners {
+            let view = FileSessionView {
+                id: FileSessionId(7),
+                revision: 3,
+                root: "project:1".into(),
+                rel: "src/main.rs".into(),
+                light: false,
+                untitled: false,
+                read_only: false,
+                banner,
+                reload: Some(2),
+            };
+            let json = serde_json::to_string(&view).unwrap();
+            assert_eq!(
+                serde_json::from_str::<FileSessionView>(&json).unwrap(),
+                view
+            );
+        }
+        let text = DiskText {
+            content: "fn main() {}".into(),
+            version: Version::from("v1"),
+            large: false,
+        };
+        let json = serde_json::to_string(&text).unwrap();
+        assert_eq!(serde_json::from_str::<DiskText>(&json).unwrap(), text);
+        let json = serde_json::to_string(&crate::SaveOutcome::NeedsConfirm).unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::SaveOutcome>(&json).unwrap(),
+            crate::SaveOutcome::NeedsConfirm
+        );
     }
 }

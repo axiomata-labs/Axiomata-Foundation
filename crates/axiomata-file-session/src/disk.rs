@@ -37,7 +37,7 @@ impl fmt::Display for Version {
 }
 
 /// A text file as read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DiskText {
     /// The whole text.
