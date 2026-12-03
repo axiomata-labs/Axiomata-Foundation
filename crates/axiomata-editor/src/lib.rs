@@ -40,6 +40,7 @@ mod position;
 mod rope;
 pub mod search;
 pub mod snippet;
+pub mod surface;
 pub mod syntax;
 #[cfg(test)]
 mod testing;
@@ -55,7 +56,7 @@ pub use detect::{
 pub use detect::{join_for_save, split_lines};
 pub use diff::{DiffLayout, DiffModel, DiffSource, DiffView};
 pub use document::{
-    Change, Document, EditKind, Follower, MERGE_WINDOW, Millis, TextChange, end_after,
+    Change, Document, EditKind, Follower, MERGE_WINDOW, Millis, SavePoint, TextChange, end_after,
 };
 pub use error::EditError;
 pub use fold::{FoldRange, FoldRanges, FoldState};

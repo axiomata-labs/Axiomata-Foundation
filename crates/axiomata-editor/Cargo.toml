@@ -13,6 +13,7 @@ regex.workspace = true
 # The find bar's and Vi's patterns, with backreferences and lookaround (`rust-core.md` Z2).
 fancy-regex.workspace = true
 # Language server messages are JSON (`rust-core.md` P2).
+serde.workspace = true
 serde_json.workspace = true
 # Syntax trees and the grammars of the languages the editor colours (`rust-core.md` Y2).
 tree-sitter.workspace = true

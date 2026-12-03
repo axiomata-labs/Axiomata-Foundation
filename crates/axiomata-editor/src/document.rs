@@ -154,6 +154,10 @@ fn replace_on(
     Ok(next.rope)
 }
 
+/// The text at the moment a save began ([`Document::save_point`]): what [`Document::mark_saved_at`] marks saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SavePoint(Option<u64>);
+
 /// A bookmark in a document's changes, from [`Document::follow`]. Not `Clone`: each follower has its own place, and
 /// giving it back ([`Document::unfollow`]) lets the document drop what only it still had to read.
 /// Until then the document keeps every change for it.
@@ -412,6 +416,19 @@ impl Document {
     pub fn mark_saved(&mut self) {
         self.saved_top = self.top_id();
         self.sealed = true;
+    }
+
+    /// The text as it is now, for a save that finishes later (a round trip to a service): seals the step on top, so
+    /// typing meanwhile starts a step of its own, and names it. Give it to [`Document::mark_saved_at`] when the save
+    /// is done.
+    pub fn save_point(&mut self) -> SavePoint {
+        self.sealed = true;
+        SavePoint(self.top_id())
+    }
+
+    /// Marks the text of `point` as saved — not what was typed since: the document stays unsaved then.
+    pub fn mark_saved_at(&mut self, point: SavePoint) {
+        self.saved_top = point.0;
     }
 
     /// Moves the selection, clamped into the text, and drops the other cursors. A move that is not simply "the cursor
@@ -804,6 +821,24 @@ mod tests {
         for ch in text.chars() {
             insert(doc, ch.encode_utf8(&mut [0; 4]), EditKind::Typing, now);
         }
+    }
+
+    #[test]
+    fn a_save_that_ends_after_more_typing_marks_only_what_it_saved() {
+        let mut doc = Document::new("", FOUR);
+        type_text(&mut doc, "ab", 0);
+        let point = doc.save_point();
+        // Typed within the merge window while the save is on its way: a step of its own all the same.
+        type_text(&mut doc, "c", 100);
+        doc.mark_saved_at(point);
+        assert!(doc.dirty());
+        doc.undo().unwrap();
+        assert_eq!(doc.text_for_save(), "ab");
+        assert!(!doc.dirty());
+        // Saved with nothing typed since: clean.
+        let point = doc.save_point();
+        doc.mark_saved_at(point);
+        assert!(!doc.dirty());
     }
 
     /// What ⌫ does on one cursor: the selection, else the character before it (or the line break at a line's start).

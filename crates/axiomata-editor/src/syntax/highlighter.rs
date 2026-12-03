@@ -17,7 +17,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree, TreeCursor,
+};
 
 use super::folds::tree_fold_ranges;
 use super::grammars::{Grammar, Injections, grammar};
@@ -511,17 +513,69 @@ pub(super) fn is_bracketed(node: Node<'_>) -> bool {
         .any(|child| OPENING.contains(&child.kind()))
 }
 
-/// A bracket's colour: how many bracketed nodes enclose the pair it belongs to.
-fn bracket_depth(bracket: Node<'_>) -> BracketDepth {
-    let mut depth = 0;
-    let mut around = bracket.parent().and_then(|pair| pair.parent());
-    while let Some(node) = around {
-        if is_bracketed(node) {
-            depth += 1;
+/// Brackets' colours: how many bracketed nodes enclose the pair a bracket belongs to.
+///
+/// Asked for the brackets of a stretch in text order, it walks one cursor through the tree and keeps, for each node on
+/// the cursor's path, whether it is bracketed. `Node::parent` cannot serve here: tree-sitter finds a parent by walking
+/// down from the root through every child before it, so in a file of thousands of top-level items one bracket's depth
+/// cost seconds (Lohe L3d-11, a frame in the middle of 100 000 lines took over a minute).
+struct BracketDepths<'t> {
+    cursor: TreeCursor<'t>,
+    /// For each node above the cursor's, root first: whether it is bracketed.
+    above: Vec<bool>,
+}
+
+/// Steps after which a walk gives up and colours the bracket as unnested — never reached in a well-formed tree.
+const DEPTH_WALK_LIMIT: usize = 1 << 20;
+
+impl<'t> BracketDepths<'t> {
+    fn new(tree: &'t Tree) -> Self {
+        Self {
+            cursor: tree.walk(),
+            above: Vec::new(),
         }
-        around = node.parent();
     }
-    BracketDepth::of(depth)
+
+    fn contains(node: Node<'_>, start: usize, end: usize) -> bool {
+        node.start_byte() <= start && end <= node.end_byte()
+    }
+
+    /// The colour of `bracket`; `bracket` must not lie before the one asked last.
+    fn of(&mut self, bracket: Node<'t>) -> BracketDepth {
+        let (start, end) = (bracket.start_byte(), bracket.end_byte());
+        if start == end {
+            // A bracket the parser put in for a missing one: at its place the node before it and the one around it
+            // both end, and the walk cannot tell which to leave. Rare (only in broken text), so the slow way.
+            return depth_by_parents(bracket);
+        }
+        for _ in 0..DEPTH_WALK_LIMIT {
+            let node = self.cursor.node();
+            if node.id() == bracket.id() {
+                // `above` ends with the pair the bracket belongs to, which does not count.
+                let enclosing = self.above.len().saturating_sub(1);
+                let depth = self.above[..enclosing].iter().filter(|b| **b).count();
+                return BracketDepth::of(depth);
+            }
+            if Self::contains(node, start, end) {
+                let bracketed = is_bracketed(node);
+                if !self.cursor.goto_first_child() {
+                    break;
+                }
+                self.above.push(bracketed);
+                // Skip the children that end before it: each a step forward, never a walk from the root.
+                while self.cursor.node().end_byte() <= start && self.cursor.goto_next_sibling() {}
+                continue;
+            }
+            if node.end_byte() <= start && self.cursor.goto_next_sibling() {
+                continue;
+            }
+            if !self.cursor.goto_parent() {
+                break;
+            }
+            self.above.pop();
+        }
+        BracketDepth::of(0)
+    }
 }
 
 /// Every bracket on lines `first..=last`, coloured by depth; painted over everything else.
@@ -535,21 +589,68 @@ fn bracket_captures(
     let mut cursor = cursor_for(Some((first, last)));
     let text = |n: Node<'_>| std::iter::once(node_text(rope, n).into_bytes());
     let mut found = cursor.captures(query, tree.root_node(), text);
-    let mut out = Vec::new();
+    let mut brackets = Vec::new();
     while let Some((m, index)) = found.next() {
-        let node = m.captures()[*index].node;
-        out.push(capture_of(
-            node,
-            PaintToken::Bracket(bracket_depth(node)),
-            0,
-        ));
+        brackets.push(m.captures()[*index].node);
     }
-    out
+    // In text order for the one walk through the tree.
+    brackets.sort_by_key(|n| (n.start_byte(), n.end_byte()));
+    let mut depths = BracketDepths::new(tree);
+    brackets
+        .into_iter()
+        .map(|node| capture_of(node, PaintToken::Bracket(depths.of(node)), 0))
+        .collect()
+}
+
+/// A bracket's depth by asking each node for its parent: plainly right, but each `parent` walks down from the root.
+fn depth_by_parents(bracket: Node<'_>) -> BracketDepth {
+    let mut depth = 0;
+    let mut around = bracket.parent().and_then(|pair| pair.parent());
+    while let Some(node) = around {
+        depth += usize::from(is_bracketed(node));
+        around = node.parent();
+    }
+    BracketDepth::of(depth)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_one_walk_colours_every_bracket_as_asking_for_parents_does() {
+        let text = "fn a(x: (u8, [u8; 2])) -> Vec<u8> { if x.0 > 1 { vec![(1), {2}] } else { g(h(i(j()))) } }\n\
+                    struct S { f: [(u8, u8); 3] }\n\
+                    fn b() { let s = \"(not a bracket)\"; let c = |y| { [y, (y)] }; }\n";
+        let mut text = text.repeat(40);
+        text.push_str("fn last() { ((([[{{}}]]))) }\n");
+        // Broken text: the parser puts in brackets of no width for the missing ones.
+        text.push_str("fn a( { let x = (1; }\nfn b() { [1, 2 }\n");
+        let mut h = Highlighter::new("rust", Rope::new(&text)).expect("rust");
+        let tree = h.tree().expect("tree").clone();
+        let grammar = grammar("rust").expect("rust");
+        let query = grammar.brackets.as_ref().expect("bracket query");
+        let rope = Rope::new(&text);
+        // A stretch in the middle, as a frame asks for it, and the whole text.
+        for (first, last) in [(57, 83), (0, rope.line_count() - 1)] {
+            let walked = bracket_captures(query, &tree, &rope, first, last);
+            assert!(walked.len() > 50);
+            let mut cursor = cursor_for(Some((first, last)));
+            let node_text = |n: Node<'_>| std::iter::once(node_text(&rope, n).into_bytes());
+            let mut found = cursor.captures(query, tree.root_node(), node_text);
+            let mut asked = Vec::new();
+            while let Some((m, index)) = found.next() {
+                let node = m.captures()[*index].node;
+                asked.push(capture_of(
+                    node,
+                    PaintToken::Bracket(depth_by_parents(node)),
+                    0,
+                ));
+            }
+            asked.sort_by_key(|c| (c.start_row, c.start_col, c.end_row, c.end_col));
+            assert_eq!(walked, asked);
+        }
+    }
 
     #[test]
     fn the_snippet_store_empties_when_full_and_still_answers_right() {
