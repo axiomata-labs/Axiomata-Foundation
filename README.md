@@ -15,5 +15,9 @@ The crates the Axiomata apps share, [Glut](https://github.com/axiomata-labs/glut
 - **`axiomata-texts`** — the apps' texts in English and German, one TOML catalog per area, checked when built.
 - **`axiomata-dock`** — a dock layout: a tree of splits and tab groups, every operation a view performs on it, where a
   dragged pane lands, and its stored form. No UI; the Axiomata studio draws it in a webview, Lohe on Schimmer.
+- **`axiomata-link`** — how an app's service and its views talk: a visiting card, a socket that serves only the
+  owner's own signed apps, CBOR messages with calls, states by revision and numbered streams.
+- **`axiomata-terminal`** — a terminal emulator without a window: the screen model, the input encoding, the wire
+  form of a frame, and running sessions in PTYs.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

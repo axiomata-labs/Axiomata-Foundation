@@ -24,7 +24,16 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   code (kept with its checksum), run in wasmtime on a fresh instance per call with a memory cap and a time limit
   (epochs); WASI linked with nothing granted; a storage folder per plugin. The tests' plugin is
   `tests/guest` (`build.sh` → `tests/probe.wasm`; needs rustup's `wasm32-wasip2`). Hauch first.
-- Next to move in when the Studio leaves Axiomata: the terminal emulator (`axiomata-terminal`).
+- `crates/axiomata-link` — how an app's service and its views talk (Lohe `docs/plans/lohe.md` §3b): the visiting card
+  in `~/.axiomata-labs/apps`, a `0600` socket that serves only peers of the same user whose code signature the app
+  accepts (audit token), CBOR frames, the handshake with an exact protocol version, calls, states by revision and
+  numbered streams with resync. Generic over an app's `Protocol`; feature `io` (default) holds the sockets, without
+  it only the message shapes. Lohe first.
+- `crates/axiomata-terminal` — the terminal emulator, copied from Axiomata-OS (which keeps its own): the screen model
+  (vte), what a key, mouse, wheel or focus sends (`input`, with `tests/fixtures/key-take.json` shared with the
+  webview's rule), the wire form of a frame and of the input (`wire`), and — feature `pty` (default) — running
+  sessions without any app (`session`: reader, ticker, input and answer threads; a sink hears every frame and each
+  session's one `Exited`). Lohe's service runs its terminals on it; its views use it without `pty`.
 
 The apps build these crates from this folder (path dependencies): a change here takes effect in each app at its next
 build — run their gates too when a public item changes. **Security code lives here once**: never copy a part of it into

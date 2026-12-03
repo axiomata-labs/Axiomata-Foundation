@@ -100,3 +100,7 @@ libc = "0.2"
 # `axiomata-link`: the other end's code signature (certificate, identifier, place on disk), as Lirvel checks it.
 security-framework = "3"
 core-foundation = "0.10"
+# `axiomata-terminal`: the PTY a session's shell runs in, and the parser of its output — the versions Axiomata-OS
+# has.
+portable-pty = "0.9"
+vte = "0.15"

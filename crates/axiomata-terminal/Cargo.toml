@@ -1,0 +1,27 @@
+[package]
+name = "axiomata-terminal"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "PTY + terminal-emulation engine and its sessions, without any app: the screen model, the input encoding, the wire form of a frame, and (feature `pty`) running sessions."
+
+[features]
+default = ["pty"]
+# Running sessions: the PTY and the threads that read, write and flush it. Without it only the screen model, the
+# input encoding and the wire types — what a view that draws a terminal another process runs needs.
+pty = ["dep:portable-pty", "dep:thiserror"]
+
+[dependencies]
+portable-pty = { workspace = true, optional = true }
+vte.workspace = true
+unicode-width.workspace = true
+# `Cell`/`Color` and the wire types travel as they are, to a webview (JSON) or over an app's link (CBOR).
+serde.workspace = true
+# OSC 52: a program puts text on the clipboard base64-encoded (TUI0b).
+base64.workspace = true
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The wire form of a cell is checked as JSON, the form a webview reads.
+serde_json.workspace = true
+ciborium.workspace = true
