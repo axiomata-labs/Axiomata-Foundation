@@ -393,6 +393,12 @@ impl SnippetSession {
         self.stops.get(self.index).copied()
     }
 
+    /// Every stop, in jump order, where it is now: for a view to mark them.
+    pub fn stops(&mut self, doc: &mut Document) -> Vec<Range> {
+        self.catch_up(doc);
+        self.stops.clone()
+    }
+
     /// Whether the current stop is the last one.
     #[must_use]
     pub fn at_last(&self) -> bool {

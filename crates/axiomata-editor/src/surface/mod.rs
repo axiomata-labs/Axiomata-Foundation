@@ -28,8 +28,8 @@ pub use keys::{
     editor_key_input, find_key_action, fold_key_action, key_action, typed,
 };
 pub use pane::{
-    GutterHit, KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane, PaneOptions,
-    TextInput,
+    FindView, GutterHit, KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane,
+    PaneOptions, TRAIL_MS, TextInput,
 };
 pub use settings::{
     Autosave, CursorAnimation, EDITOR_THEMES, EditorMode, EditorSettings, FOLLOW_APP_THEME,

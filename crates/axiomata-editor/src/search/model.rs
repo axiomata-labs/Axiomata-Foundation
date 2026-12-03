@@ -335,7 +335,7 @@ impl FindModel {
                 ..FindOutcome::default()
             };
         }
-        let at = offset(&ready.rope, current_range(doc, mode).start);
+        let at = offset(&ready.rope, current_range(doc.selection(), mode).start);
         let k = first_from(spans, if backward { at } else { at + 1 });
         let (k, wrapped) = if backward {
             k.checked_sub(1)
@@ -374,7 +374,7 @@ impl FindModel {
                 ..FindOutcome::default()
             });
         };
-        let Some(index) = current_index(doc, mode, &ready.rope, &ready.spans) else {
+        let Some(index) = current_index(doc.selection(), mode, &ready.rope, &ready.spans) else {
             return Ok(self.next(doc, mode, false));
         };
         let span = ready.spans[index];
@@ -507,7 +507,7 @@ impl FindModel {
                 ..FindOutcome::default()
             };
         }
-        let at = current_range(doc, mode).start;
+        let at = current_range(doc.selection(), mode).start;
         let main = list.iter().position(|s| s.anchor >= at).unwrap_or(0);
         let others: Vec<Selection> = list
             .iter()
@@ -526,6 +526,18 @@ impl FindModel {
 
     /// What the bar's counter shows.
     pub fn status(&mut self, doc: &mut Document, mode: FindMode) -> FindStatus {
+        let selection = doc.selection();
+        self.status_at(doc, mode, selection)
+    }
+
+    /// As [`FindModel::status`], with the match counted current that `selection` is on — a view's own selection,
+    /// where several views share the document and it holds another's just now (Lohe L3d-9).
+    pub fn status_at(
+        &mut self,
+        doc: &mut Document,
+        mode: FindMode,
+        selection: Selection,
+    ) -> FindStatus {
         let Some(found) = self.lookup(doc) else {
             return FindStatus::Empty;
         };
@@ -538,7 +550,7 @@ impl FindModel {
                     ready.found.count
                 },
                 truncated: ready.found.truncated,
-                index: current_index(doc, mode, &ready.rope, &ready.spans),
+                index: current_index(selection, mode, &ready.rope, &ready.spans),
             },
         }
     }
@@ -551,6 +563,20 @@ impl FindModel {
         first: usize,
         last: usize,
     ) -> Highlights {
+        let selection = doc.selection();
+        self.highlights_at(doc, mode, first, last, selection)
+    }
+
+    /// As [`FindModel::highlights`], with the current match the one `selection` is on (see
+    /// [`FindModel::status_at`]).
+    pub fn highlights_at(
+        &mut self,
+        doc: &mut Document,
+        mode: FindMode,
+        first: usize,
+        last: usize,
+        selection: Selection,
+    ) -> Highlights {
         self.sync(doc);
         let scope = self.scope;
         let Some(ready) = self.ready(doc) else {
@@ -559,7 +585,7 @@ impl FindModel {
                 ..Highlights::default()
             };
         };
-        let current = current_index(doc, mode, &ready.rope, &ready.spans)
+        let current = current_index(selection, mode, &ready.rope, &ready.spans)
             .map(|k| range_of(&ready.rope, ready.spans[k]));
         Highlights {
             matches: matches_on_lines(&ready.rope, &ready.spans, first, last, MAX_PER_LINE),
@@ -841,21 +867,21 @@ fn place(doc: &mut Document, mode: FindMode, r: Range) {
 }
 
 /// The selection, or in Vi mode the cursor alone.
-fn current_range(doc: &Document, mode: FindMode) -> Range {
+fn current_range(selection: Selection, mode: FindMode) -> Range {
     match mode {
-        FindMode::Normal => doc.selection().range(),
-        FindMode::Vi => Range::at(doc.selection().head),
+        FindMode::Normal => selection.range(),
+        FindMode::Vi => Range::at(selection.head),
     }
 }
 
-/// The match the selection is exactly on, or in Vi mode the one starting at the cursor.
+/// The match `selection` is exactly on, or in Vi mode the one starting at the cursor.
 fn current_index(
-    doc: &Document,
+    selection: Selection,
     mode: FindMode,
     rope: &Rope,
     spans: &[MatchSpan],
 ) -> Option<usize> {
-    let sel = current_range(doc, mode);
+    let sel = current_range(selection, mode);
     let start = offset(rope, sel.start);
     let k = first_from(spans, start);
     let span = spans.get(k).filter(|s| s.start == start)?;

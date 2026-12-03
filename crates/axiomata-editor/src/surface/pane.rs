@@ -63,6 +63,9 @@ pub struct OpenFile {
     colours: u64,
     /// Folds a very long text was scanned for, by line: kept for one revision and tree.
     fold_memo: FoldMemo,
+    /// The trail of the last reload by an agent, numbered so each pane takes it in once (d3).
+    trail: Option<findbar::FileTrail>,
+    trail_count: u64,
     comment_prefix: Option<&'static str>,
     /// The pane whose cursors the document holds now.
     active: Option<u64>,
@@ -115,6 +118,8 @@ impl OpenFile {
             ranges: FoldRanges::new(FOLD_TAB, is_markdown(name)),
             colours: 0,
             fold_memo: FoldMemo::default(),
+            trail: None,
+            trail_count: 0,
             comment_prefix: line_comment_for(name),
             active: None,
             next_pane: 0,
@@ -282,6 +287,12 @@ impl OpenFile {
             sticky_height: 0.0,
             minimap_grab: None,
             minimap_ink: None,
+            find: crate::search::FindModel::new(),
+            find_message: None,
+            snippet: None,
+            trail: None,
+            // A trail from before this pane was opened is not shown in it.
+            trail_seen: self.trail_count,
         }
     }
 
@@ -291,6 +302,10 @@ impl OpenFile {
             self.doc.unfollow(follower);
         }
         pane.folds.stop_following(&mut self.doc);
+        if let Some(session) = pane.snippet.take() {
+            session.end(&mut self.doc);
+        }
+        let _ = pane.find.hide(&mut self.doc);
         if self.active == Some(pane.id) {
             self.active = None;
         }
@@ -409,6 +424,8 @@ pub struct Mouse {
     pub clicks: u8,
     /// ⇧ held: the selection grows to here.
     pub shift: bool,
+    /// ⌥ held: a click adds a cursor there, or takes away the one there (d3).
+    pub alt: bool,
 }
 
 /// What a selection made by dragging grows by.
@@ -482,6 +499,14 @@ pub struct Pane {
     minimap_grab: Option<f32>,
     /// The minimap's ink of the last frame and what it was worked out for.
     minimap_ink: Option<(decorate::MinimapKey, MinimapInk)>,
+    /// The find bar's model, and what its last action had to tell (d3).
+    find: crate::search::FindModel,
+    find_message: Option<crate::search::FindMessage>,
+    /// The snippet whose tab stops ⇥ walks.
+    snippet: Option<crate::snippet::SnippetSession>,
+    /// An agent's trail glowing, and the last one taken in.
+    trail: Option<findbar::TrailGlow>,
+    trail_seen: u64,
 }
 
 impl Pane {
@@ -610,6 +635,8 @@ impl Pane {
             commands::run(&mut file.doc, command, &ctx)
         };
         self.leave(file);
+        // A snippet's walk ends once the cursor left its stops; Esc ends it anyway.
+        self.check_snippet(file, *command == Command::SingleCursor);
         self.reveal_cursor(file);
         result
     }
@@ -624,6 +651,9 @@ impl Pane {
         input: &KeyInput,
         now: Millis,
     ) -> Result<KeyOutcome, EditError> {
+        if self.snippet_key(file, input) {
+            return Ok(KeyOutcome::Done);
+        }
         if let Some(fold) = fold_key_action(input) {
             self.fold_key(file, fold);
             return Ok(KeyOutcome::Done);
@@ -766,6 +796,11 @@ impl Pane {
             }
         };
         match mouse.kind {
+            MouseKind::Down if mouse.alt && mouse.clicks <= 1 => {
+                // One cursor more, or one fewer; no drag follows.
+                self.drag = None;
+                Self::toggle_cursor_at(file, at);
+            }
             MouseKind::Down => {
                 let unit = match mouse.clicks {
                     0 | 1 => Unit::Char,
@@ -1049,6 +1084,7 @@ impl Pane {
                 .iter()
                 .map(|sel| selected_chars(rows, sel.range()))
                 .sum(),
+            changed_by: None,
         };
         let mut frame = Frame {
             first_row,
@@ -1255,6 +1291,10 @@ fn whole_cells(v: f32) -> usize {
 #[path = "pane_decor.rs"]
 mod decorate;
 pub use decorate::GutterHit;
+
+#[path = "pane_find.rs"]
+mod findbar;
+pub use findbar::{FindView, TRAIL_MS};
 
 #[cfg(test)]
 #[path = "pane_tests.rs"]

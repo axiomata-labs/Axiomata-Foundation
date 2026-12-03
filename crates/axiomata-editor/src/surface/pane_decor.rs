@@ -75,6 +75,13 @@ impl Pane {
         if options.minimap {
             frame.minimap = Some(self.minimap(file, &metrics));
         }
+        // The find bar's marks lie under the selection, a snippet's other stops over it (d3).
+        let shown = first_row..=first_row + frame.rows.len() - 1;
+        let mut marks = self.find_marks(file, shown.clone(), window);
+        marks.append(&mut frame.marks);
+        marks.extend(self.snippet_marks(file, shown, window));
+        frame.marks = marks;
+        self.show_trail(file, frame);
         self.aim_glide(file, frame, &metrics, window);
     }
 
@@ -251,6 +258,8 @@ impl Pane {
                     Vec::new()
                 },
                 active_guide: None,
+                trail: None,
+                flag: None,
             });
         }
         self.sticky_lines = sticky.headers.iter().map(|h| h.start).collect();
@@ -290,16 +299,18 @@ impl Pane {
         });
     }
 
-    /// One step of the cursor's glide, `dt_ms` after the last: whether it is still on its way (then the host draws
-    /// again soon).
+    /// One step of what moves on its own — the cursor's glide, an agent's trail fading —, `dt_ms` after the last:
+    /// whether something still moves (then the host draws again soon).
     pub fn tick(&mut self, dt_ms: f32) -> bool {
-        self.glide.tick(dt_ms)
+        let gliding = self.glide.tick(dt_ms);
+        let glowing = self.tick_trail(dt_ms);
+        gliding || glowing
     }
 
-    /// Whether something moves on its own: the cursor's glide.
+    /// Whether something moves on its own: the cursor's glide, an agent's trail.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.glide.moving()
+        self.glide.moving() || self.trail.is_some()
     }
 
     /// A fold key: fold the block around the cursor, open the fold there, fold or open everything.

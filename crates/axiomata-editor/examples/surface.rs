@@ -170,6 +170,7 @@ fn measure(label: &str, name: &str, text: &str) {
             cell: 0.0,
             clicks: 1,
             shift: false,
+            alt: false,
         },
     );
     let statement = "    let total = value + 1;\n";

@@ -46,7 +46,7 @@ pub struct Frame {
 }
 
 /// One row on screen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameRow {
     /// Its text in stretches; empty for an empty row.
     pub stretches: Vec<Stretch>,
@@ -62,6 +62,10 @@ pub struct FrameRow {
     pub guides: Vec<usize>,
     /// The guide of the block around the cursor, drawn stronger: one of `guides`.
     pub active_guide: Option<usize>,
+    /// The row's line was changed by an agent on disk a moment ago: how strongly it still glows, 1 down to 0 (d3).
+    pub trail: Option<f32>,
+    /// The agent's flag at the last line it changed: its name.
+    pub flag: Option<String>,
 }
 
 /// A line that starts a fold.
@@ -151,6 +155,14 @@ pub struct FrameCursor {
 pub enum MarkKind {
     /// Selected text.
     Selection,
+    /// A match of the find bar's query.
+    Match,
+    /// The match the find bar stands on.
+    MatchCurrent,
+    /// The text the find bar searches in ("in selection").
+    FindScope,
+    /// A snippet's tab stop, other than the one being edited (which is the selection).
+    SnippetStop,
 }
 
 /// A marked run of cells.
@@ -173,7 +185,7 @@ pub struct ImeContext {
 }
 
 /// The main cursor's place as a person counts it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CursorStatus {
     /// Line, from 1.
     pub line: usize,
@@ -181,6 +193,8 @@ pub struct CursorStatus {
     pub column: usize,
     /// Characters selected, over every cursor.
     pub selected: usize,
+    /// An agent changed lines of the file a moment ago (its name, empty when unknown): while its trail glows.
+    pub changed_by: Option<String>,
 }
 
 /// The part `[start, end)` of `line` as stretches, the first at cell `indent`, coloured by `spans` (the line's,

@@ -181,7 +181,8 @@ fn a_frame_shows_the_visible_rows_with_gutter_cursor_and_selection() {
         CursorStatus {
             line: 2,
             column: 3,
-            selected: 2
+            selected: 2,
+            changed_by: None
         }
     );
     file.close_pane(pane);
@@ -451,6 +452,7 @@ fn click(row: usize, cell: f32, clicks: u8) -> Mouse {
         cell,
         clicks,
         shift: false,
+        alt: false,
     }
 }
 
@@ -908,7 +910,7 @@ fn folding_with_a_second_cursor_inside_keeps_one_cursor_on_the_header() {
     pane.mouse(&mut file, click(1, 4.0, 1));
     pane.key(&mut file, &fold_key("ArrowDown"), Millis(0))
         .unwrap();
-    assert_eq!(pane.selections().len(), 2);
+    assert_eq!(pane.selections().len(), 2, "{:?}", pane.selections());
     pane.gutter(&mut file, 1, GutterHit::Fold);
     assert_eq!(pane.frame(&mut file).total_rows, 4);
     assert_eq!(pane.selections().len(), 1);
@@ -1035,6 +1037,281 @@ fn going_to_a_line_opens_a_fold_over_it_and_keeps_inside_the_text() {
     one.close_pane(alone);
 }
 
+// ---- d3: find bar, snippets, more cursors, an agent's trail ----
+
+fn marks_of(frame: &Frame, kind: MarkKind) -> Vec<(usize, usize, usize)> {
+    frame
+        .marks
+        .iter()
+        .filter(|m| m.kind == kind)
+        .map(|m| (m.run.row, m.run.from, m.run.to))
+        .collect()
+}
+
+#[test]
+fn the_find_bar_marks_its_matches_goes_between_them_and_replaces() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "cat dog cat\nbird cat", 10);
+    pane.find_open(&mut file);
+    pane.find_query(&mut file, "cat");
+    let view = pane.find_view(&mut file);
+    assert!(view.visible);
+    assert_eq!(
+        view.status,
+        crate::search::FindStatus::Found {
+            count: 3,
+            truncated: false,
+            index: Some(0)
+        }
+    );
+    let frame = pane.frame(&mut file);
+    assert_eq!(
+        marks_of(&frame, MarkKind::Match),
+        [(0, 0, 3), (0, 8, 11), (1, 5, 8)]
+    );
+    assert_eq!(marks_of(&frame, MarkKind::MatchCurrent), [(0, 0, 3)]);
+    pane.find_next(&mut file, false);
+    assert_eq!(
+        pane.selection(),
+        Selection {
+            anchor: Pos::new(0, 8),
+            head: Pos::new(0, 11)
+        }
+    );
+    pane.find_replacement("cow");
+    pane.find_replace(&mut file, false, Millis(0)).unwrap();
+    assert_eq!(text(&file), "cat dog cow\nbird cat");
+    pane.find_replace(&mut file, true, Millis(5000)).unwrap();
+    assert_eq!(text(&file), "cow dog cow\nbird cow");
+    // One undo step for all of them.
+    pane.key(&mut file, &cmd("z"), Millis(9000)).unwrap();
+    assert_eq!(text(&file), "cat dog cow\nbird cat");
+    pane.find_close(&mut file);
+    assert_eq!(marks_of(&pane.frame(&mut file), MarkKind::Match).len(), 0);
+    file.close_pane(pane);
+}
+
+#[test]
+fn every_match_becomes_a_cursor_and_the_scope_narrows_the_search() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "a1 a2\na3 a4", 10);
+    pane.find_open(&mut file);
+    pane.find_query(&mut file, "a");
+    pane.find_select_all(&mut file);
+    assert_eq!(pane.selections().len(), 4);
+    // Back to one cursor, select the first line, search in it only.
+    pane.key(&mut file, &press("Escape"), Millis(0)).unwrap();
+    pane.gutter(&mut file, 0, GutterHit::Number);
+    pane.find_toggle_scope(&mut file);
+    let view = pane.find_view(&mut file);
+    assert!(view.in_selection);
+    let frame = pane.frame(&mut file);
+    assert_ne!(marks_of(&frame, MarkKind::FindScope).len(), 0);
+    assert_eq!(marks_of(&frame, MarkKind::Match).len(), 2);
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_snippets_stops_are_walked_with_tab_and_typed_over() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "", 10);
+    pane.insert_snippet(&mut file, "fn ${1:name}(${2:arg}) {\n    $0\n}", Millis(0))
+        .unwrap();
+    assert_eq!(text(&file), "fn name(arg) {\n    \n}");
+    assert_eq!(
+        pane.selection(),
+        Selection {
+            anchor: Pos::new(0, 3),
+            head: Pos::new(0, 7)
+        }
+    );
+    // The other stops are marked; the one being edited is the selection.
+    assert_eq!(
+        marks_of(&pane.frame(&mut file), MarkKind::SnippetStop).len(),
+        2
+    );
+    type_str(&mut file, &mut pane, "main", 100);
+    pane.key(&mut file, &press("Tab"), Millis(200)).unwrap();
+    assert_eq!(
+        pane.selection(),
+        Selection {
+            anchor: Pos::new(0, 8),
+            head: Pos::new(0, 11)
+        }
+    );
+    let mut back = press("Tab");
+    back.shift = true;
+    pane.key(&mut file, &back, Millis(300)).unwrap();
+    assert_eq!(pane.selection().head, Pos::new(0, 7));
+    pane.key(&mut file, &press("Tab"), Millis(400)).unwrap();
+    pane.key(&mut file, &press("Tab"), Millis(500)).unwrap();
+    // At the last stop the walk ends: ⇥ indents again.
+    assert_eq!(pane.selection(), Selection::cursor(Pos::new(1, 4)));
+    assert_eq!(
+        marks_of(&pane.frame(&mut file), MarkKind::SnippetStop).len(),
+        0
+    );
+    pane.key(&mut file, &press("Tab"), Millis(600)).unwrap();
+    assert_eq!(text(&file), "fn main(arg) {\n        \n}");
+    file.close_pane(pane);
+}
+
+#[test]
+fn escape_or_leaving_the_stops_ends_a_snippets_walk() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "", 10);
+    pane.insert_snippet(&mut file, "${1:a} ${2:b}", Millis(0))
+        .unwrap();
+    pane.key(&mut file, &press("Escape"), Millis(10)).unwrap();
+    pane.key(&mut file, &press("Tab"), Millis(20)).unwrap();
+    // Tab after Esc indents: the walk is over.
+    assert!(text(&file).starts_with("    "));
+    let (mut file, mut pane) = with(PaneOptions::default(), "\ntail", 10);
+    pane.insert_snippet(&mut file, "${1:a} ${2:b}", Millis(0))
+        .unwrap();
+    // Down to a line without stops: the walk is over.
+    pane.key(&mut file, &press("ArrowDown"), Millis(10))
+        .unwrap();
+    assert_eq!(
+        marks_of(&pane.frame(&mut file), MarkKind::SnippetStop).len(),
+        0
+    );
+    file.close_pane(pane);
+}
+
+#[test]
+fn option_click_adds_a_cursor_and_takes_it_away_again() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "one\ntwo\nthree", 10);
+    let alt_click = |row: usize, cell: f32| Mouse {
+        alt: true,
+        ..click(row, cell, 1)
+    };
+    pane.mouse(&mut file, alt_click(1, 1.0));
+    pane.mouse(&mut file, alt_click(2, 2.0));
+    assert_eq!(pane.selections().len(), 3);
+    assert_eq!(pane.frame(&mut file).cursors.len(), 3);
+    type_str(&mut file, &mut pane, "_", 0);
+    assert_eq!(text(&file), "_one\nt_wo\nth_ree");
+    pane.mouse(&mut file, alt_click(2, 3.0));
+    assert_eq!(pane.selections().len(), 2, "{:?}", pane.selections());
+    file.close_pane(pane);
+}
+
+#[test]
+fn an_agents_reload_makes_its_lines_glow_and_fade_with_its_flag_at_the_last() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "a\nb\nc\nd", 10);
+    let _ = pane.frame(&mut file);
+    file.reload_by("a\nB\nC\nd", Millis(10), Some("worker".into()))
+        .unwrap();
+    let frame = pane.frame(&mut file);
+    let glow: Vec<Option<f32>> = frame.rows.iter().map(|r| r.trail).collect();
+    assert_eq!(glow, [None, Some(1.0), Some(1.0), None]);
+    assert_eq!(frame.rows[2].flag.as_deref(), Some("worker"));
+    assert_eq!(frame.status.changed_by.as_deref(), Some("worker"));
+    assert!(pane.animating());
+    assert!(pane.tick(TRAIL_MS / 2.0));
+    let half = pane.frame(&mut file).rows[1].trail.unwrap();
+    assert!((half - 0.5).abs() < 0.01);
+    assert!(!pane.tick(TRAIL_MS));
+    assert!(!pane.animating());
+    assert_eq!(pane.frame(&mut file).rows[1].trail, None);
+    file.close_pane(pane);
+}
+
+#[test]
+fn each_pane_counts_the_match_its_own_selection_is_on() {
+    let (mut file, mut a) = with(PaneOptions::default(), "cat dog cat", 10);
+    let mut b = file.open_pane(PaneOptions::default());
+    b.resize(&mut file, metrics(10, 80));
+    for pane in [&mut a, &mut b] {
+        pane.find_open(&mut file);
+        pane.find_query(&mut file, "cat");
+    }
+    a.find_next(&mut file, false);
+    let index = |pane: &mut Pane, file: &mut OpenFile| match pane.find_view(file).status {
+        crate::search::FindStatus::Found { index, .. } => index,
+        _ => None,
+    };
+    assert_eq!(index(&mut a, &mut file), Some(1));
+    assert_eq!(index(&mut b, &mut file), Some(0));
+    assert_eq!(
+        marks_of(&b.frame(&mut file), MarkKind::MatchCurrent),
+        [(0, 0, 3)]
+    );
+    file.close_pane(a);
+    file.close_pane(b);
+}
+
+#[test]
+fn tab_after_clicking_out_of_a_snippet_indents_again() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "\nend", 10);
+    pane.insert_snippet(&mut file, "${1:a} ${2:b}", Millis(0))
+        .unwrap();
+    pane.mouse(&mut file, click(1, 3.0, 1));
+    pane.key(&mut file, &press("Tab"), Millis(100)).unwrap();
+    assert_eq!(text(&file), "a b\nend ");
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_snippet_with_several_cursors_goes_in_once_at_the_main_one() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "x\ny", 10);
+    // A cursor on line 1, then ⌥-click one on line 0: the new one is the main cursor.
+    pane.mouse(&mut file, click(1, 0.0, 1));
+    pane.mouse(
+        &mut file,
+        Mouse {
+            alt: true,
+            ..click(0, 0.0, 1)
+        },
+    );
+    assert_eq!(pane.selections().len(), 2, "{:?}", pane.selections());
+    pane.insert_snippet(&mut file, "a\n${1:b}", Millis(0))
+        .unwrap();
+    // Once, at the main cursor, and its stop where that copy is.
+    assert_eq!(text(&file), "a\nbx\ny");
+    assert_eq!(
+        pane.selection(),
+        Selection {
+            anchor: Pos::new(1, 0),
+            head: Pos::new(1, 1)
+        }
+    );
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_snippet_with_one_stop_lets_tab_indent_and_shift_tab_at_the_first_stop_pass() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "", 10);
+    pane.insert_snippet(&mut file, "x${1:y}z", Millis(0))
+        .unwrap();
+    let mut back = press("Tab");
+    back.shift = true;
+    // ⇧⇥ at the first stop is the editor's outdent, nothing to go back to.
+    pane.key(&mut file, &back, Millis(100)).unwrap();
+    assert_eq!(text(&file), "xyz");
+    file.close_pane(pane);
+}
+
+#[test]
+fn a_reload_that_changes_nothing_glows_nothing_and_a_later_pane_shows_no_old_trail() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "a\nb", 10);
+    file.reload_by("a\nb", Millis(0), Some("worker".into()))
+        .unwrap();
+    assert!(!pane.frame(&mut file).rows.iter().any(|r| r.trail.is_some()));
+    file.reload_by("a\nB", Millis(10), Some("worker".into()))
+        .unwrap();
+    let mut later = file.open_pane(PaneOptions::default());
+    later.resize(&mut file, metrics(10, 80));
+    assert!(
+        !later
+            .frame(&mut file)
+            .rows
+            .iter()
+            .any(|r| r.trail.is_some())
+    );
+    // The pane open at the reload shows it.
+    assert_eq!(pane.frame(&mut file).rows[1].trail, Some(1.0));
+    file.close_pane(pane);
+    file.close_pane(later);
+}
+
 #[test]
 fn the_settings_turn_the_decorations_on() {
     let settings = super::super::settings::EditorSettings::default();
@@ -1062,6 +1339,10 @@ mod random {
         Sticky(usize),
         Minimap(u8, f32),
         Tick(f32),
+        Find(String),
+        FindNext(bool),
+        FindReplace(bool),
+        Snippet(usize),
     }
 
     const KEYS: [&str; 22] = [
@@ -1105,6 +1386,10 @@ mod random {
             (0usize..6).prop_map(Act::Sticky),
             (0u8..4, -10.0f32..60.0).prop_map(|(k, y)| Act::Minimap(k, y)),
             (0.0f32..40.0).prop_map(Act::Tick),
+            "[a-z]{0,2}|[(.*]".prop_map(Act::Find),
+            any::<bool>().prop_map(Act::FindNext),
+            any::<bool>().prop_map(Act::FindReplace),
+            (0usize..3).prop_map(Act::Snippet),
         ]
     }
 
@@ -1147,6 +1432,8 @@ mod random {
                     cell: *cell,
                     clicks: *clicks,
                     shift: *shift,
+                    // Some single clicks with ⌥: a cursor more or fewer.
+                    alt: !*shift && *clicks == 1 && *row % 2 == 0,
                 },
             ),
             Act::Scroll(dy) => pane.scroll_by(file, *dy),
@@ -1179,6 +1466,19 @@ mod random {
             Act::Tick(dt) => {
                 let _ = pane.tick(*dt);
             }
+            Act::Find(query) => {
+                pane.find_open(file);
+                pane.find_query(file, query);
+            }
+            Act::FindNext(backward) => pane.find_next(file, *backward),
+            Act::FindReplace(all) => {
+                pane.find_replacement("Z");
+                pane.find_replace(file, *all, now).unwrap();
+            }
+            Act::Snippet(n) => {
+                let snippet = ["${1:a}($2)", "x ${1:long one} $0", "a\n\t${1}\nb"][*n];
+                pane.insert_snippet(file, snippet, now).unwrap();
+            }
         }
     }
 
@@ -1199,7 +1499,16 @@ mod random {
             assert!((frame.first_row..last).contains(&c.row));
         }
         for m in &frame.marks {
-            assert!((frame.first_row..last).contains(&m.run.row) && m.run.from < m.run.to);
+            // An empty snippet stop or an empty match is a mark of no width, drawn as a bar at its cell.
+            let wide_enough = m.run.from < m.run.to
+                || (matches!(
+                    m.kind,
+                    MarkKind::SnippetStop | MarkKind::Match | MarkKind::MatchCurrent
+                ) && m.run.from == m.run.to);
+            assert!(
+                (frame.first_row..last).contains(&m.run.row) && wide_enough,
+                "{m:?}"
+            );
         }
         for row in &frame.rows {
             for s in &row.stretches {
