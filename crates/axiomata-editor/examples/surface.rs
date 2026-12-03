@@ -171,6 +171,7 @@ fn measure(label: &str, name: &str, text: &str) {
             clicks: 1,
             shift: false,
             alt: false,
+            primary: false,
         },
     );
     let statement = "    let total = value + 1;\n";
