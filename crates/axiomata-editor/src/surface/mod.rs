@@ -14,22 +14,29 @@
 mod decor;
 mod frame;
 mod keys;
+mod lsp_frame;
+mod lsp_menus;
 mod pane;
 mod settings;
 mod syntax_thread;
 
 pub use decor::{MINIMAP_CELL_PX, MINIMAP_CELLS, MINIMAP_ROW_PX};
 pub use frame::{
-    CursorGlide, CursorShape, CursorStatus, FoldMark, Frame, FrameCursor, FrameMark, FrameRow,
-    ImeContext, MarkKind, MinimapFrame, Stretch, StretchSpan, row_stretches,
+    ActionRow, CompletionRow, CursorGlide, CursorShape, CursorStatus, FoldMark, Frame, FrameCursor,
+    FrameMark, FrameRow, HoverProblem, ImeContext, LspNote, MarkKind, MinimapFrame, Popup,
+    PopupBody, SignatureLine, Stretch, StretchSpan, row_stretches,
 };
 pub use keys::{
-    Effect, FindEffect, FoldKey, Held, KeyAction, KeyInput, Platform, VI_CTRL_KEYS,
-    editor_key_input, find_key_action, fold_key_action, key_action, typed,
+    Effect, FindEffect, FoldKey, Held, KeyAction, KeyInput, LspKey, Platform, VI_CTRL_KEYS,
+    editor_key_input, find_key_action, fold_key_action, key_action, lsp_key_action, typed,
+};
+pub use lsp_menus::{
+    ActionMenu, Caret, CompletionAsk, CompletionMenu, MAX_SHOWN, NUMBERED, SignatureAsk,
+    SignatureHint, initial_choice, word_start,
 };
 pub use pane::{
-    FindView, GutterHit, KeyOutcome, LONG_LINE, Metrics, Mouse, MouseKind, OpenFile, Pane,
-    PaneOptions, TRAIL_MS, TextInput,
+    FindView, GutterHit, HOVER_GRACE_MS, HOVER_MS, KeyOutcome, LONG_LINE, LspDo, Metrics, Mouse,
+    MouseKind, OpenFile, Pane, PaneOptions, RESOLVE_WAIT_MS, TRAIL_MS, TextInput,
 };
 pub use settings::{
     Autosave, CursorAnimation, EDITOR_THEMES, EditorMode, EditorSettings, FOLLOW_APP_THEME,

@@ -160,6 +160,74 @@ pub fn find_key_action(input: &KeyInput) -> Option<FindEffect> {
     }
 }
 
+/// The language server's keys (Axiomata-OS `fileapp/shortcuts.ts` "Language server", ED6; Lohe L3d-3 d4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LspKey {
+    /// F12: go to the definition.
+    Definition,
+    /// ⌘F12: the implementations.
+    Implementations,
+    /// ⇧F12: every use.
+    References,
+    /// F8: the next problem.
+    NextProblem,
+    /// ⇧F8: the problem before.
+    PreviousProblem,
+    /// ⌘.: code actions.
+    CodeActions,
+    /// ⌘L: code actions where the server offers them, else the line is selected.
+    CodeActionsOrLine,
+    /// F2: rename the symbol.
+    Rename,
+    /// ⇧⌥F: format the file.
+    Format,
+    /// ⌃Space: complete.
+    Complete,
+    /// ⇧⌘Space: the call's signature.
+    Signature,
+}
+
+/// The language server's key `input` is, or `None`. Off the Mac Ctrl+Space arrives as ⌘Space ([`editor_key_input`]),
+/// which on a Mac never reaches an app: both complete.
+#[must_use]
+pub fn lsp_key_action(input: &KeyInput) -> Option<LspKey> {
+    let KeyInput {
+        meta,
+        alt,
+        shift,
+        ctrl,
+        ..
+    } = *input;
+    let plain = !meta && !alt && !ctrl;
+    match input.key.as_str() {
+        "F12" if plain && !shift => Some(LspKey::Definition),
+        "F12" if meta && !alt && !ctrl && !shift => Some(LspKey::Implementations),
+        "F12" if plain && shift => Some(LspKey::References),
+        "F8" if plain => Some(if shift {
+            LspKey::PreviousProblem
+        } else {
+            LspKey::NextProblem
+        }),
+        "F2" if plain && !shift => Some(LspKey::Rename),
+        " " if (ctrl ^ meta) && !alt && !shift => Some(LspKey::Complete),
+        " " if meta && shift && !alt && !ctrl => Some(LspKey::Signature),
+        "." if meta && !alt && !ctrl && !shift => Some(LspKey::CodeActions),
+        _ if meta && !alt && !ctrl && !shift && input.lower() == "l" => {
+            Some(LspKey::CodeActionsOrLine)
+        }
+        // ⌥ turns F into another character: the key's code or its legacy number tells it.
+        _ if alt
+            && shift
+            && !meta
+            && !ctrl
+            && (input.code.as_deref() == Some("KeyF") || input.key_code == Some(KEYCODE_F)) =>
+        {
+            Some(LspKey::Format)
+        }
+        _ => None,
+    }
+}
+
 /// Folding (ED5, T7): ⌥⌘[ folds the innermost open range around the cursor, ⌥⌘] opens the fold there, ⌥⌘0 folds
 /// everything and ⌥⌘J opens everything. The host handles them itself, in Vi mode too (beside `zc zo zM zR`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

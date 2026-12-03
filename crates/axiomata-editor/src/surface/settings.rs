@@ -445,6 +445,7 @@ impl EditorSettings {
             sticky: self.sticky_scroll,
             guides: self.indent_guides,
             minimap: self.minimap,
+            inline_problems: self.diagnostics_inline,
             glide: match self.cursor_animation {
                 CursorAnimation::Off => None,
                 CursorAnimation::Subtle => Some(GlideStrength::Subtle),

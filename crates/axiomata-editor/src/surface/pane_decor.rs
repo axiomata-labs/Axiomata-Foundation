@@ -79,8 +79,9 @@ impl Pane {
         let shown = first_row..=first_row + frame.rows.len() - 1;
         let mut marks = self.find_marks(file, shown.clone(), window);
         marks.append(&mut frame.marks);
-        marks.extend(self.snippet_marks(file, shown, window));
+        marks.extend(self.snippet_marks(file, shown.clone(), window));
         frame.marks = marks;
+        self.lsp_decorate(file, frame, &lines, shown, window);
         self.show_trail(file, frame);
         self.aim_glide(file, frame, &metrics, window);
     }
@@ -258,8 +259,7 @@ impl Pane {
                     Vec::new()
                 },
                 active_guide: None,
-                trail: None,
-                flag: None,
+                ..FrameRow::default()
             });
         }
         self.sticky_lines = sticky.headers.iter().map(|h| h.start).collect();

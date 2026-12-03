@@ -182,7 +182,8 @@ fn a_frame_shows_the_visible_rows_with_gutter_cursor_and_selection() {
             line: 2,
             column: 3,
             selected: 2,
-            changed_by: None
+            changed_by: None,
+            ..CursorStatus::default()
         }
     );
     file.close_pane(pane);
@@ -453,6 +454,7 @@ fn click(row: usize, cell: f32, clicks: u8) -> Mouse {
         clicks,
         shift: false,
         alt: false,
+        primary: false,
     }
 }
 
@@ -1434,6 +1436,7 @@ mod random {
                     shift: *shift,
                     // Some single clicks with ⌥: a cursor more or fewer.
                     alt: !*shift && *clicks == 1 && *row % 2 == 0,
+                    primary: false,
                 },
             ),
             Act::Scroll(dy) => pane.scroll_by(file, *dy),

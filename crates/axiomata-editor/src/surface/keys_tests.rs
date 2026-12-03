@@ -471,3 +471,62 @@ fn with_vi_on_control_alt_stays_reachable_and_unknown_letters_keep_their_control
         (true, false, false, false)
     );
 }
+
+#[test]
+fn the_language_servers_keys() {
+    let press = |key: &str, meta: bool, alt: bool, shift: bool, ctrl: bool| KeyInput {
+        key: key.into(),
+        meta,
+        alt,
+        shift,
+        ctrl,
+        ..KeyInput::default()
+    };
+    assert_eq!(
+        lsp_key_action(&press("F12", false, false, false, false)),
+        Some(LspKey::Definition)
+    );
+    assert_eq!(
+        lsp_key_action(&press("F12", true, false, false, false)),
+        Some(LspKey::Implementations)
+    );
+    assert_eq!(
+        lsp_key_action(&press("F12", false, false, true, false)),
+        Some(LspKey::References)
+    );
+    assert_eq!(
+        lsp_key_action(&press("F8", false, false, true, false)),
+        Some(LspKey::PreviousProblem)
+    );
+    assert_eq!(
+        lsp_key_action(&press(" ", false, false, false, true)),
+        Some(LspKey::Complete)
+    );
+    assert_eq!(
+        lsp_key_action(&press(" ", true, false, false, false)),
+        Some(LspKey::Complete)
+    );
+    assert_eq!(
+        lsp_key_action(&press(" ", true, false, true, false)),
+        Some(LspKey::Signature)
+    );
+    assert_eq!(
+        lsp_key_action(&press(".", true, false, false, false)),
+        Some(LspKey::CodeActions)
+    );
+    assert_eq!(
+        lsp_key_action(&press("L", true, false, false, false)),
+        Some(LspKey::CodeActionsOrLine)
+    );
+    let mut format = press("Ï", false, true, true, false);
+    format.code = Some("KeyF".into());
+    assert_eq!(lsp_key_action(&format), Some(LspKey::Format));
+    assert_eq!(
+        lsp_key_action(&press(" ", false, false, false, false)),
+        None
+    );
+    assert_eq!(
+        lsp_key_action(&press("F12", false, true, false, false)),
+        None
+    );
+}

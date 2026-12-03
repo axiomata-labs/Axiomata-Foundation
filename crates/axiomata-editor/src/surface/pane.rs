@@ -22,6 +22,7 @@ use crate::layout::{
     WrapOptions, gutter_digits, indent_guides, line_label, minimap_layout, on_slider,
     scroll_for_click, scroll_for_slider, sticky_at,
 };
+use crate::lsp::LocationKind;
 use crate::multicursor::map_pos;
 use crate::position::{Pos, Range, Selection, floor_char_boundary};
 use crate::syntax::paint::LineSpanList;
@@ -66,6 +67,8 @@ pub struct OpenFile {
     /// The trail of the last reload by an agent, numbered so each pane takes it in once (d3).
     trail: Option<findbar::FileTrail>,
     trail_count: u64,
+    /// The language server this file is open on: its name there, its problems (d4).
+    lsp: Option<language::FileLsp>,
     comment_prefix: Option<&'static str>,
     /// The pane whose cursors the document holds now.
     active: Option<u64>,
@@ -120,6 +123,7 @@ impl OpenFile {
             fold_memo: FoldMemo::default(),
             trail: None,
             trail_count: 0,
+            lsp: None,
             comment_prefix: line_comment_for(name),
             active: None,
             next_pane: 0,
@@ -293,6 +297,7 @@ impl OpenFile {
             trail: None,
             // A trail from before this pane was opened is not shown in it.
             trail_seen: self.trail_count,
+            lsp: language::LspPane::default(),
         }
     }
 
@@ -352,6 +357,8 @@ pub struct PaneOptions {
     pub minimap: bool,
     /// How the cursor glides to a new place; `None` jumps (off, or reduced motion).
     pub glide: Option<GlideStrength>,
+    /// The worst problem's message after its line's text (d4).
+    pub inline_problems: bool,
 }
 
 impl Default for PaneOptions {
@@ -367,6 +374,7 @@ impl Default for PaneOptions {
             guides: false,
             minimap: false,
             glide: None,
+            inline_problems: false,
         }
     }
 }
@@ -426,6 +434,8 @@ pub struct Mouse {
     pub shift: bool,
     /// ⌥ held: a click adds a cursor there, or takes away the one there (d3).
     pub alt: bool,
+    /// ⌘ held (Ctrl off the Mac): a click goes to the definition, a move over a symbol shows it as a link (d4).
+    pub primary: bool,
 }
 
 /// What a selection made by dragging grows by.
@@ -507,6 +517,8 @@ pub struct Pane {
     /// An agent's trail glowing, and the last one taken in.
     trail: Option<findbar::TrailGlow>,
     trail_seen: u64,
+    /// The language server's menus, cards and requests of this pane (d4).
+    lsp: language::LspPane,
 }
 
 impl Pane {
@@ -651,6 +663,11 @@ impl Pane {
         input: &KeyInput,
         now: Millis,
     ) -> Result<KeyOutcome, EditError> {
+        self.lsp_input();
+        // An open menu or card takes its keys first: ⇥ takes a completion before it walks a snippet.
+        if let Some(outcome) = self.lsp_key(file, input, now)? {
+            return Ok(outcome);
+        }
         if self.snippet_key(file, input) {
             return Ok(KeyOutcome::Done);
         }
@@ -678,6 +695,11 @@ impl Pane {
         input: &TextInput,
         now: Millis,
     ) -> Result<(), EditError> {
+        self.lsp_input();
+        // While the code actions' menu is open, what is typed narrows it.
+        if self.lsp_narrow(&input.text) {
+            return Ok(());
+        }
         // A piece of another line than the one the last frame gave the input method: its places mean nothing here.
         let replace = input
             .replace
@@ -699,7 +721,13 @@ impl Pane {
             file.doc.set_selections(piece, &[], false);
             self.leave(file);
         }
-        self.run(file, &typed(input.text.clone()), now)
+        self.run(file, &typed(input.text.clone()), now)?;
+        // The menus decide at the next pump, where the server's trigger characters are known.
+        // Only with a server, and not for an input method's piece: the menus answer typing.
+        if file.lsp.is_some() && input.replace.is_none() {
+            self.lsp.typed.push_str(&input.text);
+        }
+        Ok(())
     }
 
     /// The selection for the clipboard (⌘C): without one, the whole line.
@@ -761,22 +789,32 @@ impl Pane {
     /// A mouse event: a press places the cursor (⇧ grows the selection; a double click takes the word, a triple
     /// the line), a drag grows by what the press took, past the top or bottom it scrolls.
     pub fn mouse(&mut self, file: &mut OpenFile, mouse: Mouse) {
-        if matches!(mouse.kind, MouseKind::Move) {
-            return;
-        }
         if mouse.kind == MouseKind::Up {
             self.drag = None;
             return;
         }
-        self.enter(file);
+        if mouse.kind == MouseKind::Move {
+            self.pointer_over(file, mouse);
+            return;
+        }
         // The surface counts cells from what it shows; the text may be scrolled to the right.
         let scrolled = rows_px(self.window().start, 1.0);
+        self.lsp_input();
+        self.enter(file);
         let at = {
             let rows = self
                 .layout
                 .current_for(&mut file.doc, &mut self.folds, &self.cursors);
             pos_at(rows, mouse.row, mouse.cell + scrolled)
         };
+        if mouse.kind == MouseKind::Down && mouse.primary && !mouse.alt && mouse.clicks <= 1 {
+            // ⌘-click: the cursor goes there and the definition is asked for.
+            self.drag = None;
+            file.doc.set_selection(Selection::cursor(at), false);
+            self.leave(file);
+            self.ask_locations(LocationKind::Definition, at);
+            return;
+        }
         let line_len = |doc: &Document, line: usize| doc.rope().line(line).map_or(0, str::len);
         let unit_around = |doc: &Document, unit: Unit, p: Pos| match unit {
             Unit::Char => Range::new(p, p),
@@ -1085,6 +1123,8 @@ impl Pane {
                 .map(|sel| selected_chars(rows, sel.range()))
                 .sum(),
             changed_by: None,
+            problems: None,
+            lsp_note: self.lsp.note.clone(),
         };
         let mut frame = Frame {
             first_row,
@@ -1291,6 +1331,11 @@ fn whole_cells(v: f32) -> usize {
 #[path = "pane_decor.rs"]
 mod decorate;
 pub use decorate::GutterHit;
+
+pub use language::{HOVER_GRACE_MS, HOVER_MS, LspDo, RESOLVE_WAIT_MS};
+
+#[path = "pane_lsp.rs"]
+mod language;
 
 #[path = "pane_find.rs"]
 mod findbar;

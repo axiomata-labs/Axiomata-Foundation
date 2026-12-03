@@ -9,6 +9,11 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::layout::{InkRun, Run};
+use crate::lsp::{Counts, Severity};
+
+pub use super::lsp_frame::{
+    ActionRow, CompletionRow, HoverProblem, Popup, PopupBody, SignatureLine,
+};
 use crate::syntax::{PaintToken, Span};
 use crate::text::{cell_width, col_for_display_column, display_column, prev_grapheme};
 
@@ -43,6 +48,10 @@ pub struct Frame {
     pub minimap: Option<MinimapFrame>,
     /// Where the main cursor is drawn while it glides, and its smear's end; `None` at rest (L3d-3 d2, K8).
     pub glide: Option<CursorGlide>,
+    /// What the language server's menus and cards show, each at its cell (d4): drawn over the text.
+    pub popups: Vec<Popup>,
+    /// ⌘ is held over a symbol: it is a link (marked [`MarkKind::Link`]) and the pointer a hand.
+    pub pointer_link: bool,
 }
 
 /// One row on screen.
@@ -66,6 +75,10 @@ pub struct FrameRow {
     pub trail: Option<f32>,
     /// The agent's flag at the last line it changed: its name.
     pub flag: Option<String>,
+    /// The worst problem the language server reports on the row's line — only on its first row (d4).
+    pub problem: Option<Severity>,
+    /// The worst problem's message, after the text of the line's last row: while the setting asks for it.
+    pub note: Option<(Severity, String)>,
 }
 
 /// A line that starts a fold.
@@ -163,6 +176,29 @@ pub enum MarkKind {
     FindScope,
     /// A snippet's tab stop, other than the one being edited (which is the selection).
     SnippetStop,
+    /// A problem the language server reports: a line waved under it (d4).
+    Error,
+    /// A warning: waved under it.
+    Warning,
+    /// Information: waved under it.
+    Info,
+    /// A hint: waved under it.
+    Hint,
+    /// The symbol under the pointer while ⌘ is held: a click goes to its definition.
+    Link,
+}
+
+impl MarkKind {
+    /// The mark of a problem of `severity`.
+    #[must_use]
+    pub fn of(severity: Severity) -> Self {
+        match severity {
+            Severity::Error => Self::Error,
+            Severity::Warning => Self::Warning,
+            Severity::Information => Self::Info,
+            Severity::Hint => Self::Hint,
+        }
+    }
 }
 
 /// A marked run of cells.
@@ -195,6 +231,40 @@ pub struct CursorStatus {
     pub selected: usize,
     /// An agent changed lines of the file a moment ago (its name, empty when unknown): while its trail glows.
     pub changed_by: Option<String>,
+    /// The language server's problems in the file by severity; `None` while no server looks at it (d4).
+    pub problems: Option<Counts>,
+    /// What the language server part has to say just now (nothing found, no server, …).
+    pub lsp_note: Option<LspNote>,
+}
+
+/// What the language server part has to tell, for the host to put into words (d4).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LspNote {
+    /// No language server looks at this file.
+    NoServer,
+    /// The server found no place of this kind.
+    NothingFound(crate::lsp::LocationKind),
+    /// No code actions here.
+    NoActions,
+    /// The server does not offer code actions at all.
+    ServerHasNoActions,
+    /// The file cannot be changed.
+    ReadOnly,
+    /// The text changed while the server worked: nothing was done.
+    TextChanged,
+    /// The action changes nothing: its title.
+    ChangesNothing(String),
+    /// The server failed: its reason.
+    Failed(String),
+    /// The symbol here cannot be renamed.
+    CannotRename,
+    /// The place the server named is no file.
+    NotAFile,
+    /// The server asked to change other files on its own: not done.
+    OtherFilesNotEdited,
+    /// Edits for files open in no editor here were not made.
+    OtherFilesNotOpen,
 }
 
 /// The part `[start, end)` of `line` as stretches, the first at cell `indent`, coloured by `spans` (the line's,
