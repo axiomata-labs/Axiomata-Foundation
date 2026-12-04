@@ -1261,3 +1261,35 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_save_sends_what_changed_first_and_then_did_save() {
+    let mut fake = Fake::ready(
+        &json!({ "textDocumentSync": { "openClose": true, "change": 2, "save": true } }),
+    );
+    let mut d = doc("abc");
+    fake.client.open("file:///r/a", "rust", &mut d);
+    type_at(&mut d, p(0, 0), p(0, 0), "X");
+    fake.client.changed("file:///r/a", &mut d, Millis(1000));
+    // No pause waited for: the change goes out with the save, before it.
+    fake.client.saved("file:///r/a", &mut d);
+    fake.drain();
+    let methods: Vec<&str> = fake
+        .sent
+        .iter()
+        .filter_map(|m| m["method"].as_str())
+        .filter(|m| m.starts_with("textDocument/did"))
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "textDocument/didOpen",
+            "textDocument/didChange",
+            "textDocument/didSave"
+        ]
+    );
+    assert_eq!(
+        fake.of("textDocument/didSave")[0]["params"]["textDocument"]["uri"],
+        "file:///r/a"
+    );
+}

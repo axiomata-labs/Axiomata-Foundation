@@ -77,6 +77,13 @@ impl OpenFile {
         }
     }
 
+    /// The file was saved: its server hears it, and one that checks on save (rust-analyzer) renews its problems.
+    pub fn lsp_saved(&mut self, client: &mut LspClient) {
+        if let Some(lsp) = &self.lsp {
+            client.saved(&lsp.uri, &mut self.doc);
+        }
+    }
+
     /// The file's name on its server, while it is open there.
     #[must_use]
     pub fn lsp_uri(&self) -> Option<&str> {

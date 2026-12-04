@@ -388,7 +388,8 @@ fn client_capabilities() -> Value {
     json!({
         "general": { "positionEncodings": ["utf-8", "utf-16"] },
         "textDocument": {
-            "synchronization": { "dynamicRegistration": false, "willSave": false, "didSave": false },
+            // A save is told (`didSave`): rust-analyzer runs `cargo check` on it, and its errors are only renewed then.
+            "synchronization": { "dynamicRegistration": false, "willSave": false, "didSave": true },
             "publishDiagnostics": { "relatedInformation": false, "versionSupport": true },
             "hover": { "contentFormat": ["markdown", "plaintext"] },
             "definition": { "linkSupport": true },
@@ -667,6 +668,26 @@ impl LspClient {
                 );
             }
         }
+    }
+
+    /// Tells the server `doc` was saved as `uri`, after what changed went out: a server that checks on save
+    /// (rust-analyzer's `cargo check`) does it now, and the problems it found before a fix go.
+    pub fn saved(&mut self, uri: &str, doc: &mut Document) {
+        let key = document_key(uri);
+        let Some(name) = self
+            .docs
+            .get(&key)
+            .filter(|open| open.announced && self.state == ClientState::Ready)
+            .map(|open| open.name.clone())
+        else {
+            return;
+        };
+        self.read_changes(&key, doc);
+        self.flush(&key);
+        self.notify(
+            "textDocument/didSave",
+            &json!({ "textDocument": { "uri": name } }),
+        );
     }
 
     /// Reads `doc`'s changes for `uri` and sends them after [`CHANGE_DELAY`] of quiet.
