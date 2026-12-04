@@ -31,7 +31,7 @@ use super::{Bytes, KeyOutcome, OpenFile, Pane};
 /// How long the pointer rests on a symbol before what is known about it shows (Axiomata's `HOVER_DELAY_MS`).
 pub const HOVER_MS: u64 = 350;
 
-/// How long a card with "Fix…" stays after the pointer left it, so the pointer can reach the button.
+/// How long a card stays after the pointer left its symbol, so the pointer can reach it (to scroll it, or press "Fix…").
 pub const HOVER_GRACE_MS: u64 = 400;
 
 /// How many rows ⇞/⇟ move the light in a menu.
@@ -189,6 +189,8 @@ pub(super) struct LspPane {
     /// Since when the pointer is off a card with "Fix…".
     leaving: Option<Millis>,
     leaving_now: bool,
+    /// The pointer is on the card (and its key).
+    on_card: bool,
     /// The symbol under the pointer while ⌘ is held.
     link: Option<Range>,
     pub(super) note: Option<LspNote>,
@@ -261,6 +263,10 @@ impl Pane {
 
     /// The pointer moved to `at` over the text, ⌘ held or not.
     fn pointer_moved(&mut self, file: &OpenFile, at: Pos, primary: bool) {
+        // Over the card or its key the text below still hears the pointer: that is no move over the text.
+        if self.pointer_on_shown_card() {
+            return;
+        }
         let same = self.lsp.pointer.is_some_and(|p| p.at == at);
         // Back on the card's own symbol: it stays.
         if self.lsp.hover.as_ref().is_some_and(|card| card.at == at) {
@@ -270,15 +276,14 @@ impl Pane {
         if !same {
             self.lsp.pointer = Some(Pointer { at, moved: true });
             self.lsp.hover_due = None;
-            if let Some(card) = &self.lsp.hover
-                && !card.keyboard
-                && card.at != at
+            // Every card waits a moment: the pointer may be on its way to it, to scroll it or press "Fix…".
+            if self
+                .lsp
+                .hover
+                .as_ref()
+                .is_some_and(|card| !card.keyboard && card.at != at)
             {
-                if card.fix.is_some() {
-                    self.lsp.leaving_now = true;
-                } else {
-                    self.lsp.hover = None;
-                }
+                self.lsp.leaving_now = true;
             }
         }
         self.lsp.link = if primary && file.lsp.is_some() {
@@ -291,30 +296,40 @@ impl Pane {
         };
     }
 
-    /// The pointer left the text: a card goes, one with "Fix…" after a moment.
+    /// The pointer left the text: a card goes after a moment, unless the pointer reaches it.
     pub fn pointer_left(&mut self) {
         self.lsp.pointer = None;
         self.lsp.hover_due = None;
         self.lsp.link = None;
-        if let Some(card) = &self.lsp.hover
-            && !card.keyboard
-        {
-            if card.fix.is_some() {
-                self.lsp.leaving_now = true;
-            } else {
-                self.lsp.hover = None;
-            }
+        // On the card the pointer has left the text: that is no leaving of the card (the two reports may come in
+        // either order).
+        if self.pointer_on_shown_card() {
+            return;
+        }
+        if self.lsp.hover.as_ref().is_some_and(|card| !card.keyboard) {
+            self.lsp.leaving_now = true;
         }
     }
 
-    /// The pointer is on the card (`true`) or left it: a card the pointer is on stays.
+    /// The pointer is on the card or its key (`true`), or left them: a card the pointer is on stays. The host tells
+    /// it with one value for the card and its key together.
     pub fn pointer_on_card(&mut self, on: bool) {
-        if on {
+        self.lsp.on_card = on && self.lsp.hover.is_some();
+        if self.lsp.on_card {
             self.lsp.leaving = None;
             self.lsp.leaving_now = false;
         } else if self.lsp.hover.is_some() {
             self.lsp.leaving_now = true;
         }
+    }
+
+    /// Whether the pointer is on a card that shows: what the host last said holds only while that card is there (a
+    /// card that goes is never told left by the view).
+    fn pointer_on_shown_card(&mut self) -> bool {
+        if self.lsp.hover.is_none() {
+            self.lsp.on_card = false;
+        }
+        self.lsp.on_card
     }
 
     /// The card's "Fix…": the code actions for its problem.
@@ -706,20 +721,26 @@ impl Pane {
         self.lsp.seen = Some(now_seen);
     }
 
-    /// The pointer's resting time: a card is asked for once it rested; one with "Fix…" goes after its grace.
+    /// The pointer's resting time: a card is asked for once it rested; one the pointer left goes after its grace.
     fn follow_pointer(&mut self, now: Millis) {
-        if self.lsp.leaving_now {
-            self.lsp.leaving_now = false;
+        let on_card = self.pointer_on_shown_card();
+        if self.lsp.leaving_now && !on_card {
             self.lsp.leaving.get_or_insert(now);
         }
+        self.lsp.leaving_now = false;
         if let Some(since) = self.lsp.leaving
             && now.0 >= since.0 + HOVER_GRACE_MS
         {
             self.lsp.leaving = None;
             self.lsp.hover = None;
+            self.lsp.on_card = false;
         }
+        // While a card waits for the pointer to reach it, resting on the text on the way asks nothing: a new card
+        // would take its place. The rest counts once the old card is gone, and not while the pointer is on a card.
         if let Some(pointer) = &mut self.lsp.pointer
             && pointer.moved
+            && self.lsp.leaving.is_none()
+            && !self.lsp.on_card
         {
             pointer.moved = false;
             self.lsp.hover_due = Some(Millis(now.0 + HOVER_MS));
@@ -994,6 +1015,8 @@ impl Pane {
         // A card is new: the last one's grace is over.
         self.lsp.leaving = None;
         self.lsp.leaving_now = false;
+        // The view says again where the pointer is once the new card is drawn under it.
+        self.lsp.on_card = false;
         let problems: Vec<&Diagnostic> = file
             .lsp
             .as_ref()

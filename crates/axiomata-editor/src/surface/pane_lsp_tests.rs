@@ -224,8 +224,11 @@ fn the_pointer_resting_on_a_symbol_shows_its_problems_and_what_the_server_says()
     };
     assert_eq!(problems[0].message, "unused");
     assert_eq!(markdown.as_deref(), Some("`i32`"));
-    // Moving off it takes it away.
+    // Moving off it takes it away after a moment (the pointer might be on its way to it).
     pane.mouse(&mut file, Mouse { cell: 0.0, ..rest });
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(2000));
+    assert_eq!(pane.frame(&mut file).popups.len(), 1);
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(2000 + HOVER_GRACE_MS));
     assert!(pane.frame(&mut file).popups.is_empty());
     file.close_pane(pane);
 }
@@ -644,13 +647,122 @@ fn a_new_card_after_leaving_one_with_fix_stays() {
         &pane.frame(&mut file).popups[0].body,
         PopupBody::Hover { fix: true, .. }
     ));
-    // Off to another symbol: the old card's grace starts, the new card comes and must stay past it.
-    hover_at(&mut pane, &mut file, &mut fake, 13.0, 1000);
+    // On the way to "Fix…" the pointer rests on other text: no new card takes the old one's place meanwhile.
+    let asked = |fake: &mut Fake| {
+        fake.drain();
+        fake.sent
+            .iter()
+            .filter(|m| m["method"] == "textDocument/hover")
+            .count()
+    };
+    let before = asked(&mut fake);
+    pane.mouse(&mut file, rest(13.0));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(1000));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(1000 + HOVER_MS));
+    assert_eq!(asked(&mut fake), before);
+    assert_eq!(pane.frame(&mut file).popups.len(), 1);
+    // The pointer reaches the card (it left the text for it): the card stays past its grace.
+    pane.pointer_left();
+    pane.pointer_on_card(true);
     let _ = pane.lsp(
         &mut file,
         &mut fake.client,
-        Millis(1000 + HOVER_MS + HOVER_GRACE_MS + 10),
+        Millis(1000 + HOVER_GRACE_MS * 3),
+    );
+    assert!(matches!(
+        &pane.frame(&mut file).popups[0].body,
+        PopupBody::Hover { fix: true, .. }
+    ));
+    // It leaves the card for good: gone after the grace, and resting on text asks again.
+    pane.pointer_on_card(false);
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(5000));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(5000 + HOVER_GRACE_MS));
+    assert!(pane.frame(&mut file).popups.is_empty());
+    hover_at(&mut pane, &mut file, &mut fake, 13.0, 6000);
+    assert_eq!(pane.frame(&mut file).popups.len(), 1);
+    file.close_pane(pane);
+}
+
+#[test]
+fn reaching_the_card_keeps_it_whichever_report_comes_first() {
+    let (mut fake, mut file, mut pane) = open(
+        "let alpha = beta;",
+        &json!({ "hoverProvider": true, "codeActionProvider": true }),
+    );
+    let events = publish(
+        &mut fake,
+        &json!([{ "range": range(0, 4, 0, 9), "severity": 2, "message": "unused" }]),
+    );
+    deliver(&mut fake, &mut file, &mut pane, &events);
+    pane.mouse(
+        &mut file,
+        Mouse {
+            kind: MouseKind::Move,
+            row: 0,
+            cell: 6.0,
+            clicks: 0,
+            shift: false,
+            alt: false,
+            primary: false,
+        },
+    );
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(0));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(HOVER_MS));
+    let events = fake.answer("textDocument/hover", &json!({ "contents": "note" }));
+    deliver(&mut fake, &mut file, &mut pane, &events);
+    // The card says the pointer is on it before the text says it left.
+    pane.pointer_on_card(true);
+    pane.pointer_left();
+    let _ = pane.lsp(
+        &mut file,
+        &mut fake.client,
+        Millis(HOVER_MS + HOVER_GRACE_MS * 5),
     );
     assert_eq!(pane.frame(&mut file).popups.len(), 1);
+    file.close_pane(pane);
+}
+
+#[test]
+fn over_the_card_the_text_below_is_no_move_and_a_closed_card_forgets_the_pointer() {
+    let (mut fake, mut file, mut pane) =
+        open("let alpha = beta;", &json!({ "hoverProvider": true }));
+    let rest = |cell: f32| Mouse {
+        kind: MouseKind::Move,
+        row: 0,
+        cell,
+        clicks: 0,
+        shift: false,
+        alt: false,
+        primary: false,
+    };
+    pane.mouse(&mut file, rest(6.0));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(0));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(HOVER_MS));
+    let events = fake.answer("textDocument/hover", &json!({ "contents": "note" }));
+    deliver(&mut fake, &mut file, &mut pane, &events);
+    pane.pointer_on_card(true);
+    // The text under the card's key still hears the pointer at other cells: nothing changes, nothing is asked.
+    let asked = |fake: &mut Fake| {
+        fake.drain();
+        fake.sent
+            .iter()
+            .filter(|m| m["method"] == "textDocument/hover")
+            .count()
+    };
+    let before = asked(&mut fake);
+    pane.mouse(&mut file, rest(13.0));
+    let _ = pane.lsp(&mut file, &mut fake.client, Millis(1000));
+    let _ = pane.lsp(
+        &mut file,
+        &mut fake.client,
+        Millis(1000 + HOVER_MS + HOVER_GRACE_MS),
+    );
+    assert_eq!(asked(&mut fake), before);
+    assert_eq!(pane.frame(&mut file).popups.len(), 1);
+    // Escape takes no pointer card; the card going another way (the server leaves) must not leave the pointer
+    // "on" it: leaving the text then starts no grace for a card that is not there, and later cards close again.
+    let _ = pane.lsp_event(&mut file, &mut fake.client, &LspEvent::Exited, Millis(2000));
+    pane.pointer_left();
+    assert!(!pane.lsp.on_card);
     file.close_pane(pane);
 }
