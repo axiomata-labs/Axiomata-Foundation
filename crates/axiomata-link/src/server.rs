@@ -67,6 +67,37 @@ pub fn check_socket_path(path: &Path) -> Result<(), LinkError> {
     Ok(())
 }
 
+/// The app's own end of a connection inside the service's process ([`local`]); [`crate::client::Client::local`] greets
+/// over it.
+pub struct LocalEnd(pub(crate) UnixStream);
+
+/// A connection within one process, for an app whose window and service run together (Lohe L-4, L-5): the window
+/// speaks the same messages as any view, over a connected socket pair that never touches the file system. The
+/// service's end arrives as any connection does and is served by the same code; its check lets it through, since
+/// nothing crossed a process boundary. It does not count against [`MAX_PEERS`].
+///
+/// # Errors
+///
+/// When the system has no socket pair to give (out of file descriptors).
+pub fn local<P: Protocol>() -> Result<(Arriving<P>, LocalEnd), LinkError> {
+    let (service, app) = UnixStream::pair()?;
+    let identity = identify(&service)?;
+    let own: Arc<dyn PeerCheck> = Arc::new(|_: &PeerIdentity| true);
+    let permit = Arc::new(Semaphore::new(1))
+        .try_acquire_owned()
+        .map_err(|_| LinkError::Closed)?;
+    Ok((
+        Arriving {
+            stream: service,
+            identity,
+            check: own,
+            permit,
+            _protocol: PhantomData,
+        },
+        LocalEnd(app),
+    ))
+}
+
 impl<P: Protocol> Listener<P> {
     /// Binds the socket at `path`. Its folder is made or kept for the owner alone.
     ///
@@ -286,5 +317,36 @@ impl<P: Protocol> Drop for Peer<P> {
     fn drop(&mut self) {
         // What still waits is written (within the write wait), then the writing task ends.
         self.outbox.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsRawFd as _;
+
+    use super::*;
+
+    struct Plain;
+    impl Protocol for Plain {
+        const APP: &'static str = "plain";
+        const VERSION: u32 = 1;
+        type Command = String;
+        type Reply = String;
+        type Topic = u32;
+        type State = String;
+        type Chunk = Vec<u8>;
+    }
+
+    #[tokio::test]
+    async fn both_ends_of_a_local_pair_are_closed_when_a_program_starts() {
+        let (arriving, end) = local::<Plain>().unwrap();
+        for fd in [arriving.stream.as_raw_fd(), end.0.as_raw_fd()] {
+            // SAFETY: F_GETFD only reads the flags of a descriptor this test holds open.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(
+                flags & libc::FD_CLOEXEC != 0,
+                "a started program would inherit it"
+            );
+        }
     }
 }

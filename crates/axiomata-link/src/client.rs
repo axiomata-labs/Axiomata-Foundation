@@ -51,6 +51,24 @@ impl<P: Protocol> Client<P> {
         if !allowed {
             return Err(LinkError::PeerRefused);
         }
+        Self::greet(stream, Some(HANDSHAKE_WAIT)).await
+    }
+
+    /// Says [`Hello`] on the app's own end of a [`crate::server::local`] pair and waits for the welcome. Nothing is
+    /// checked: both ends are this process. It waits as long as the service takes to start — a cold start reads its
+    /// database before it welcomes anyone — and learns of a service that could not start from the closed pair.
+    ///
+    /// # Errors
+    ///
+    /// When the service refuses or dropped the pair, or the connection breaks.
+    pub async fn local(end: crate::server::LocalEnd) -> Result<Self, LinkError> {
+        Self::greet(end.0, None).await
+    }
+
+    async fn greet(
+        stream: UnixStream,
+        wait: Option<std::time::Duration>,
+    ) -> Result<Self, LinkError> {
         let (mut reader, mut writer) = stream.into_split();
         frame::write(
             &mut writer,
@@ -60,11 +78,14 @@ impl<P: Protocol> Client<P> {
             },
         )
         .await?;
-        let welcome: Welcome =
-            tokio::time::timeout(HANDSHAKE_WAIT, frame::read_at_most(&mut reader, HELLO_MAX))
+        let read = frame::read_at_most(&mut reader, HELLO_MAX);
+        let welcome: Welcome = match wait {
+            Some(wait) => tokio::time::timeout(wait, read)
                 .await
-                .map_err(|_| LinkError::HandshakeTimeout)??
-                .ok_or(LinkError::Closed)?;
+                .map_err(|_| LinkError::HandshakeTimeout)??,
+            None => read.await?,
+        }
+        .ok_or(LinkError::Closed)?;
         if welcome != Welcome::Ok {
             return Err(LinkError::Refused(welcome));
         }

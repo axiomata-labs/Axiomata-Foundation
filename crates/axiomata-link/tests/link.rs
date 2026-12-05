@@ -327,3 +327,71 @@ async fn a_socket_folder_that_is_a_link_or_a_path_too_long_is_refused() {
     ));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_window_in_the_services_own_process_talks_over_a_local_pair() {
+    let (arriving, end) = axiomata_link::server::local::<Board>().unwrap();
+    assert_eq!(
+        arriving.identity().pid,
+        i32::try_from(std::process::id()).ok(),
+        "both ends are this process"
+    );
+    let service = tokio::spawn(async move {
+        let mut peer = arriving.welcome().await.unwrap();
+        let outbox = peer.outbox();
+        while let Ok(Some(message)) = peer.recv().await {
+            if let Up::Call { id, command } = message {
+                outbox.reply(id, command.to_uppercase());
+            }
+        }
+    });
+    let mut client = Client::<Board>::local(end).await.unwrap();
+    client
+        .send(&Up::Call {
+            id: 1,
+            command: "lohe".into(),
+        })
+        .await
+        .unwrap();
+    match client.recv().await.unwrap().unwrap() {
+        Down::Reply { id, reply } => assert_eq!((id, reply.as_str()), (1, "LOHE")),
+        _ => panic!("expected the reply"),
+    }
+    drop(client);
+    service.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_local_pair_of_another_version_is_refused_too() {
+    let (arriving, end) = axiomata_link::server::local::<Board>().unwrap();
+    let service = tokio::spawn(async move { arriving.welcome().await.err() });
+    match Client::<BoardNext>::local(end).await {
+        Err(LinkError::Refused(Welcome::Version { protocol })) => assert_eq!(protocol, 3),
+        other => panic!("expected a version refusal, got {:?}", other.err()),
+    }
+    assert!(service.await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_local_pair_waits_for_a_slow_service_and_learns_of_one_that_never_came() {
+    // Slower than the handshake wait of a socket: the own service reads its database first.
+    let (arriving, end) = axiomata_link::server::local::<Board>().unwrap();
+    let service = tokio::spawn(async move {
+        tokio::time::sleep(
+            axiomata_link::server::HANDSHAKE_WAIT + std::time::Duration::from_millis(500),
+        )
+        .await;
+        let mut peer = arriving.welcome().await.unwrap();
+        let _ = peer.recv().await;
+    });
+    let client = Client::<Board>::local(end).await;
+    assert!(client.is_ok(), "the window waits for its own service");
+    drop(client);
+    service.await.unwrap();
+
+    // A service that drops its end without a welcome: the window learns so at once.
+    let (arriving, end) = axiomata_link::server::local::<Board>().unwrap();
+    drop(arriving);
+    // Closed, or a broken pipe if the hello finds the other end gone already.
+    assert!(Client::<Board>::local(end).await.is_err());
+}

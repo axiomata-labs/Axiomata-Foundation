@@ -1,0 +1,175 @@
+# The texts of Lohe's window (`../Lohe`, `crates/lohe-app`, docs/plans/lohe.md §3e): the rail's pages, the menus,
+# the symbol in the menu bar and the question when Lohe ends while agents work. Studio, Flow, Board and Review are
+# names and stay as they are in both languages.
+
+[pageOverview]
+en = "Overview"
+de = "Überblick"
+
+[pageOverviewTip]
+en = "What needs you, what is ready for review, what runs and what is done"
+de = "Was dich braucht, was zur Review bereit ist, was läuft und was fertig ist"
+
+[pageBoards]
+en = "Boards"
+de = "Boards"
+
+[pageBoardsTip]
+en = "Your boards and their cards"
+de = "Deine Boards und ihre Karten"
+
+[pageStudio]
+en = "Studio"
+de = "Studio"
+
+[pageStudioTip]
+en = "A project's editor, terminals, diffs and plans"
+de = "Editor, Terminals, Diffs und Pläne eines Projekts"
+
+[pageSettings]
+en = "Settings"
+de = "Einstellungen"
+
+[pageSettingsTip]
+en = "Editor, terminal, engines, roles and models"
+de = "Editor, Terminal, Engines, Rollen und Modelle"
+
+[soonOverview]
+en = "The overview comes in the next step: everything that needs you, across all projects and boards."
+de = "Der Überblick kommt im nächsten Schritt: alles, was dich braucht, über alle Projekte und Boards."
+
+[soonBoards]
+en = "The boards come with the Kanban step."
+de = "Die Boards kommen mit dem Kanban-Schritt."
+
+[soonStudio]
+en = "The Studio comes with its own step: panes with editor, terminal, diff and the plan's graph."
+de = "Das Studio kommt in einem eigenen Schritt: Panes mit Editor, Terminal, Diff und dem Graph des Plans."
+
+[soonSettings]
+en = "The settings come last in this round."
+de = "Die Einstellungen kommen als Letztes in dieser Runde."
+
+[linkOwn]
+en = "Lohe's service runs in this window's program."
+de = "Lohes Dienst läuft im Programm dieses Fensters."
+
+[linkOther]
+en = "Connected to Lohe's service, which runs on its own (`lohe serve`)."
+de = "Verbunden mit Lohes Dienst, der eigenständig läuft (`lohe serve`)."
+
+[linkConnecting]
+en = "Connecting to Lohe's service …"
+de = "Verbinde mit Lohes Dienst …"
+
+[linkFailed]
+en = "Lohe's service cannot be reached: {error}"
+de = "Lohes Dienst ist nicht erreichbar: {error}"
+
+[railFold]
+en = "Fold the sidebar"
+de = "Leiste einklappen"
+
+[railUnfold]
+en = "Unfold the sidebar"
+de = "Leiste ausklappen"
+
+[seamName]
+en = "Width of the panels"
+de = "Breite der Platten"
+
+[quitTitle]
+en = { one = "An agent is still working", other = "{n} agents are still working" }
+de = { one = "Ein Agent arbeitet noch", other = "{n} Agenten arbeiten noch" }
+
+[quitDetail]
+en = "In the background they go on, and Lohe stays in the menu bar. Ending everything stops them; at the next start Lohe offers to resume them."
+de = "Im Hintergrund arbeiten sie weiter, und Lohe bleibt in der Menüleiste. Alles beenden hält sie an; beim nächsten Start bietet Lohe an, sie fortzusetzen."
+
+[quitBackground]
+en = "Keep running in the background"
+de = "Im Hintergrund weiterlaufen lassen"
+
+[quitAll]
+en = "End everything"
+de = "Alles beenden"
+
+[statusOpen]
+en = "Open Lohe"
+de = "Lohe öffnen"
+
+[statusQuit]
+en = "Quit Lohe"
+de = "Lohe beenden"
+
+[menuSettings]
+en = "Settings…"
+de = "Einstellungen …"
+
+[menuServices]
+en = "Services"
+de = "Dienste"
+
+[menuHide]
+en = "Hide Lohe"
+de = "Lohe ausblenden"
+
+[menuQuit]
+en = "Quit Lohe"
+de = "Lohe beenden"
+
+[menuEdit]
+en = "Edit"
+de = "Bearbeiten"
+
+[menuUndo]
+en = "Undo"
+de = "Widerrufen"
+
+[menuRedo]
+en = "Redo"
+de = "Wiederholen"
+
+[menuCut]
+en = "Cut"
+de = "Ausschneiden"
+
+[menuCopy]
+en = "Copy"
+de = "Kopieren"
+
+[menuPaste]
+en = "Paste"
+de = "Einsetzen"
+
+[menuSelectAll]
+en = "Select All"
+de = "Alles auswählen"
+
+[menuView]
+en = "View"
+de = "Darstellung"
+
+[menuWindow]
+en = "Window"
+de = "Fenster"
+
+[menuClose]
+en = "Close Window"
+de = "Fenster schließen"
+
+[menuMinimize]
+en = "Minimize"
+de = "Im Dock ablegen"
+
+[menuZoom]
+en = "Zoom"
+de = "Zoomen"
+
+[linkLost]
+en = "The connection to Lohe's service broke."
+de = "Die Verbindung zu Lohes Dienst ist abgerissen."
+
+[linkEnding]
+en = "Lohe is ending: its agents stop, and it takes its card away."
+de = "Lohe beendet sich: Die Agenten halten an, und Lohe räumt seine Visitenkarte weg."
