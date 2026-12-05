@@ -344,6 +344,10 @@ de = "Noch eine Runde"
 en = "Raise the limit"
 de = "Grenze erhöhen"
 
+[limitStill]
+en = "Raised to {percent} %, but the session stays stopped: {why}"
+de = "Auf {percent} % erhöht, die Sitzung bleibt aber angehalten: {why}"
+
 [reviewBlocked]
 en = "The reviewer could not start: {why}"
 de = "Der Prüfer konnte nicht starten: {why}"

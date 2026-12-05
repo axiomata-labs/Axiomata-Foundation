@@ -320,6 +320,14 @@ de = "Von Hand neu machen lässt sich nur eine Karte, bei der das Studio das Int
 en = "The card could not be put back to be done again."
 de = "Die Karte ließ sich nicht zurücklegen, um sie neu zu machen."
 
+["card.notAtLimit"]
+en = "No session of the card is stopped at its limit."
+de = "Keine Sitzung der Karte ist an ihrer Grenze angehalten."
+
+["card.notSentBackOften"]
+en = "Only a card in work that was sent back more than twice gets another round."
+de = "Noch eine Runde bekommt nur eine Karte in Arbeit, die öfter als zweimal zurückkam."
+
 ["card.notMarkedIntegrated"]
 en = "The work is on the line, but the card could not be marked as integrated."
 de = "Die Arbeit liegt auf der Linie, aber die Karte ließ sich nicht als integriert markieren."
