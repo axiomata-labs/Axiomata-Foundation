@@ -456,3 +456,8 @@ de = "Karte #{card} ist fertig und bleibt es; für weitere Änderungen leg eine 
 ["board.plainFlowFields"]
 en = "A card added here gets no plan, role or other field of the agent flow; the owner sets those on the board."
 de = "Eine Karte, die hier angelegt wird, bekommt keinen Plan, keine Rolle und kein anderes Feld des Agenten-Ablaufs; die setzt du selbst auf dem Board."
+
+# Lohe's preview of Axiomata's state (Lohe `import.rs`, L4-4).
+["lohe.preview"]
+en = "Lohe shows a preview imported from Axiomata-OS: no agent starts in Lohe until you move to it for good — until then the cards run in Axiomata."
+de = "Lohe zeigt eine Vorschau aus Axiomata-OS: In Lohe startet kein Agent, bis du ganz umziehst — bis dahin laufen die Karten in Axiomata."

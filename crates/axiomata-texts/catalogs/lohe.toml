@@ -173,3 +173,8 @@ de = "Die Verbindung zu Lohes Dienst ist abgerissen."
 [linkEnding]
 en = "Lohe is ending: its agents stop, and it takes its card away."
 de = "Lohe beendet sich: Die Agenten halten an, und Lohe räumt seine Visitenkarte weg."
+
+# The preview of Axiomata's state (Lohe L4-4): imported, and no agent starts until the owner moves to Lohe for good.
+[previewBand]
+en = "Preview from Axiomata — the next import overwrites it. No agent starts in Lohe until you move here for good."
+de = "Vorschau aus Axiomata — der nächste Import überschreibt sie. In Lohe startet kein Agent, bis du ganz umziehst."
