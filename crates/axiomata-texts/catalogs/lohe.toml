@@ -178,3 +178,287 @@ de = "Lohe beendet sich: Die Agenten halten an, und Lohe räumt seine Visitenkar
 [previewBand]
 en = "Preview from Axiomata — the next import overwrites it. No agent starts in Lohe until you move here for good."
 de = "Vorschau aus Axiomata — der nächste Import überschreibt sie. In Lohe startet kein Agent, bis du ganz umziehst."
+
+# The overview (Lohe L4b, `docs/plans/lohe.md` L4b-1…L4b-16).
+[overviewNeeds]
+en = { one = "One thing needs you.", other = "{n} things need you." }
+de = { one = "Eine Sache braucht dich.", other = "{n} Sachen brauchen dich." }
+
+[overviewNothing]
+en = "Nothing needs you right now."
+de = "Nichts braucht dich gerade."
+
+[overviewLead]
+en = "{review} ready for review · {running} running · {done} done in the last 24 hours"
+de = "{review} zur Review bereit · {running} laufen · {done} fertig in den letzten 24 Stunden"
+
+[overviewQuiet]
+en = "All quiet."
+de = "Alles ruhig."
+
+[overviewQuietStart]
+en = "Start a card on a board."
+de = "Starte eine Karte im Board."
+
+[overviewQuietImport]
+en = "Start a card on a board, or bring your boards over from Axiomata with `lohe import`."
+de = "Starte eine Karte im Board, oder hole deine Boards mit `lohe import` aus Axiomata."
+
+[groupNeedsYou]
+en = "Needs you"
+de = "Braucht dich"
+
+[groupReview]
+en = "Ready for review"
+de = "Zur Review bereit"
+
+[groupRunning]
+en = "Running"
+de = "Läuft"
+
+[groupDone]
+en = "Done"
+de = "Fertig"
+
+[groupNeedsYouNone]
+en = "Nobody waits for you."
+de = "Niemand wartet auf dich."
+
+[groupReviewNone]
+en = "No card waits for your review."
+de = "Keine Karte wartet auf deine Review."
+
+[groupRunningNone]
+en = "No agent is working right now."
+de = "Kein Agent arbeitet gerade."
+
+[groupDoneNone]
+en = "Nothing was finished in the last 24 hours."
+de = "In den letzten 24 Stunden ist nichts fertig geworden."
+
+[groupShowAll]
+en = { one = "Show it", other = "Show all {n}" }
+de = { one = "Zeigen", other = "Alle {n} zeigen" }
+
+[sinceMinutes]
+en = "for {n} min"
+de = "seit {n} min"
+
+[sinceHours]
+en = "for {n} h"
+de = "seit {n} h"
+
+[sinceDays]
+en = { one = "for a day", other = "for {n} days" }
+de = { one = "seit einem Tag", other = "seit {n} Tagen" }
+
+[agoMinutes]
+en = "{n} min ago"
+de = "vor {n} min"
+
+[agoHours]
+en = "{n} h ago"
+de = "vor {n} h"
+
+[needQuestion]
+en = "Question"
+de = "Frage"
+
+[needPermission]
+en = "Permission"
+de = "Freigabe"
+
+[needPlan]
+en = "Plan"
+de = "Plan"
+
+[needEscalated]
+en = "Escalated"
+de = "Eskaliert"
+
+[needLimit]
+en = "Limit"
+de = "Grenze"
+
+[needReviewBlocked]
+en = "Review"
+de = "Review"
+
+[questionInTerminal]
+en = "It waits for your input in its terminal."
+de = "Er wartet auf deine Eingabe im Terminal."
+
+[answerPlaceholder]
+en = "Answer the agent …"
+de = "Antwort an den Agenten …"
+
+[answerName]
+en = "Answer"
+de = "Antwort"
+
+[answerSend]
+en = "Send"
+de = "Senden"
+
+[permissionAllow]
+en = "Allow"
+de = "Erlauben"
+
+[permissionAlways]
+en = "Always …"
+de = "Immer …"
+
+[permissionDeny]
+en = "Deny"
+de = "Ablehnen"
+
+[planProposals]
+en = { one = "The planner proposes one card.", other = "The planner proposes {n} cards." }
+de = { one = "Der Planer schlägt eine Karte vor.", other = "Der Planer schlägt {n} Karten vor." }
+
+[planApprove]
+en = "Approve plan"
+de = "Plan freigeben"
+
+[planView]
+en = "View plan"
+de = "Plan ansehen"
+
+[escalatedReturned]
+en = "Sent back {n} times."
+de = "{n}-mal zurückgegeben."
+
+[escalatedConflict]
+en = "Its work does not go into the plan's line."
+de = "Die Arbeit lässt sich nicht in die Planlinie bringen."
+
+[takeOver]
+en = "Take over"
+de = "Übernehmen"
+
+[onceMore]
+en = "One more round"
+de = "Noch eine Runde"
+
+[limitRaise]
+en = "Raise the limit"
+de = "Grenze erhöhen"
+
+[reviewBlocked]
+en = "The reviewer could not start: {why}"
+de = "Der Prüfer konnte nicht starten: {why}"
+
+[reviewedPasses]
+en = "Reviewer: passes"
+de = "Prüfer: passt"
+
+[reviewedRounds]
+en = { one = "one round", other = "{n} rounds" }
+de = { one = "eine Runde", other = "{n} Runden" }
+
+[endedTakenOver]
+en = "taken over"
+de = "übernommen"
+
+[endedIntegrated]
+en = "integrated"
+de = "integriert"
+
+[endedCanceled]
+en = "called off"
+de = "abgebrochen"
+
+[endedFailed]
+en = "failed"
+de = "gescheitert"
+
+[keyTerminal]
+en = "Terminal"
+de = "Terminal"
+
+[keyDiff]
+en = "Diff"
+de = "Diff"
+
+[keyStudio]
+en = "In the Studio"
+de = "Im Studio"
+
+[keyReview]
+en = "Open review"
+de = "Review öffnen"
+
+[comesWithKanban]
+en = "Comes with the Kanban"
+de = "Kommt mit dem Kanban"
+
+[comesWithStudio]
+en = "Comes with the Studio"
+de = "Kommt mit dem Studio"
+
+[comesWithReview]
+en = "Comes with the review sheet"
+de = "Kommt mit dem Review-Blatt"
+
+[toastClose]
+en = "Close"
+de = "Schließen"
+
+# The sheets over the overview (L4b-14, L4b-16).
+[sheetLoading]
+en = "Loading …"
+de = "Lädt …"
+
+[terminalNone]
+en = "This session has no running terminal."
+de = "Diese Sitzung hat kein laufendes Terminal."
+
+[terminalEnded]
+en = "The program in this terminal has ended."
+de = "Das Programm in diesem Terminal ist beendet."
+
+[diffTitle]
+en = "Changes: {title}"
+de = "Änderungen: {title}"
+
+[diffNone]
+en = "This session has changed nothing yet."
+de = "Diese Sitzung hat noch nichts geändert."
+
+[diffNotStarted]
+en = "This session has no worktree yet."
+de = "Diese Sitzung hat noch keinen Worktree."
+
+[diffShared]
+en = "The project is no git repository: its sessions share its folder, and there is no diff to show."
+de = "Das Projekt ist kein Git-Repository: Seine Sitzungen teilen den Ordner, einen Diff gibt es nicht."
+
+[diffBinary]
+en = "A binary file."
+de = "Eine Binärdatei."
+
+[diffNoNewline]
+en = "No line break at the end of the file"
+de = "Kein Zeilenumbruch am Ende der Datei"
+
+[diffCutOff]
+en = "The diff is cut off here"
+de = "Der Diff ist hier gekürzt"
+
+# The count of what needs the owner, and the notifications (L4b-11, L4b-12).
+[windowTitle]
+en = { one = "Lohe — one thing needs you", other = "Lohe — {n} things need you" }
+de = { one = "Lohe — 1 braucht dich", other = "Lohe — {n} brauchen dich" }
+
+[noticeTitle]
+en = "{what}: {title}"
+de = "{what}: {title}"
+
+# What an action of the overview came to, when it is not done (L4b).
+[takeOverConflict]
+en = "Taking it over conflicts in {files}; nothing was changed."
+de = "Die Übernahme stößt auf Konflikte in {files}; es wurde nichts geändert."
+
+[planNotApproved]
+en = "The plan could not be approved: it is no draft any more, or it has no proposal."
+de = "Der Plan ließ sich nicht freigeben: Er ist kein Entwurf mehr, oder er hat keinen Vorschlag."
