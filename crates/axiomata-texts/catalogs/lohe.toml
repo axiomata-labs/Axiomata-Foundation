@@ -466,3 +466,116 @@ de = "Die Übernahme stößt auf Konflikte in {files}; es wurde nichts geändert
 [planNotApproved]
 en = "The plan could not be approved: it is no draft any more, or it has no proposal."
 de = "Der Plan ließ sich nicht freigeben: Er ist kein Entwurf mehr, oder er hat keinen Vorschlag."
+
+# The review sheet (Lohe L4b2, `docs/plans/lohe.md` L4-15, L4b2-1…).
+[reviewTitle]
+en = "Review: {title}"
+de = "Review: {title}"
+
+[reviewAll]
+en = "All rounds"
+de = "Gesamt"
+
+[reviewRound]
+en = "Round {n}"
+de = "Runde {n}"
+
+[reviewRoundsName]
+en = "Rounds"
+de = "Runden"
+
+[reviewFiles]
+en = "Files"
+de = "Dateien"
+
+[reviewFilesName]
+en = "Width of the file list"
+de = "Breite der Dateiliste"
+
+[reviewReviewer]
+en = "Reviewer"
+de = "Prüfer"
+
+[reviewApproved]
+en = "approved"
+de = "freigegeben"
+
+[reviewSentBack]
+en = "sent back"
+de = "zurückgegeben"
+
+[reviewHistory]
+en = "Rounds so far"
+de = "Bisherige Runden"
+
+[reviewHistoryReturned]
+en = "Round {n}, sent back by {who}: {note}"
+de = "Runde {n}, zurückgegeben von {who}: {note}"
+
+[reviewYou]
+en = "you"
+de = "dir"
+
+[reviewChecks]
+en = "Before taking it over"
+de = "Vor dem Übernehmen"
+
+[checkApproved]
+en = "The reviewer approved it"
+de = "Der Prüfer hat freigegeben"
+
+[checkReviewedState]
+en = "This is the state that was reviewed"
+de = "Das ist der geprüfte Stand"
+
+[checkNoConflict]
+en = "No conflict with {base}; {base} is {n} commits ahead"
+de = "Kein Konflikt mit {base}; {base} ist {n} Commits weiter"
+
+[checkAgentConfig]
+en = "Changes the agents' configuration: {files}"
+de = "Ändert die Agenten-Konfiguration: {files}"
+
+[checkWorkerQuiet]
+en = "The worker is quiet"
+de = "Der Worker ist still"
+
+[checkTestsNotRun]
+en = "{task} has not run on this state"
+de = "{task} ist auf diesem Stand nicht gelaufen"
+
+[runTests]
+en = "Run tests"
+de = "Tests laufen lassen"
+
+[commentDraft]
+en = "Draft"
+de = "Entwurf"
+
+[commentYou]
+en = "You"
+de = "Du"
+
+[commentPlaceholder]
+en = "What should change at line {line}?"
+de = "Was soll sich in Zeile {line} ändern?"
+
+[commentAdd]
+en = "Comment"
+de = "Kommentieren"
+
+[commentCancel]
+en = "Cancel"
+de = "Abbrechen"
+
+[giveBackPlaceholder]
+en = "What you tell the worker as a whole"
+de = "Was du dem Worker insgesamt sagst"
+
+[giveBack]
+en = { one = "Send back with one comment", other = "Send back with {n} comments" }
+de = { one = "Zurückgeben mit einem Kommentar", other = "Zurückgeben mit {n} Kommentaren" }
+
+[reviewMeta]
+en = "Round {n} · ready for {since}"
+de = "Runde {n} · bereit seit {since}"

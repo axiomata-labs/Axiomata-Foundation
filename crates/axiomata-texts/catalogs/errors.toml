@@ -328,6 +328,10 @@ de = "Keine Sitzung der Karte ist an ihrer Grenze angehalten."
 en = "Only a card in work that was sent back more than twice gets another round."
 de = "Noch eine Runde bekommt nur eine Karte in Arbeit, die öfter als zweimal zurückkam."
 
+["review.noRound"]
+en = "The card has no round {round}."
+de = "Die Karte hat keine Runde {round}."
+
 ["card.notMarkedIntegrated"]
 en = "The work is on the line, but the card could not be marked as integrated."
 de = "Die Arbeit liegt auf der Linie, aber die Karte ließ sich nicht als integriert markieren."
