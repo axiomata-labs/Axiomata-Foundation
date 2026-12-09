@@ -372,6 +372,22 @@ de = "Eine Karte nimmt höchstens {most} Kommentare auf einmal; gib sie erst zur
 en = "The card is signed off and its plan is integrating it by itself; it can no longer be sent back."
 de = "Die Karte ist freigegeben, und ihr Plan fügt sie gerade von selbst ein; zurückgeben geht nicht mehr."
 
+["review.testsRunning"]
+en = "The card's tests run already."
+de = "Die Tests der Karte laufen schon."
+
+["review.nothingHandedIn"]
+en = "The card has no hand-in a reviewer saw yet, so there is no state to test."
+de = "Die Karte hat noch keine Abgabe, die ein Prüfer gesehen hat, also keinen Stand zum Testen."
+
+["review.workerBusy"]
+en = "The worker is at work or waits for an answer; test when it is quiet."
+de = "Der Worker arbeitet oder wartet auf eine Antwort; teste, wenn er still ist."
+
+["review.notReviewedState"]
+en = "The worker's folder is no longer the state that was reviewed, so a test there would not test it."
+de = "Der Ordner des Workers ist nicht mehr der geprüfte Stand, ein Test dort würde ihn also nicht testen."
+
 ["card.notMarkedIntegrated"]
 en = "The work is on the line, but the card could not be marked as integrated."
 de = "Die Arbeit liegt auf der Linie, aber die Karte ließ sich nicht als integriert markieren."
