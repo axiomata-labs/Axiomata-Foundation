@@ -284,6 +284,18 @@ de = "Übernehmen lässt sich nur eine Karte, die der Reviewer abgenommen hat."
 en = "The card was taken over already."
 de = "Die Karte wurde schon übernommen."
 
+["card.takeOverFromReview"]
+en = "This card is signed off already: take it over from its review sheet."
+de = "Diese Karte ist schon abgezeichnet: Übernimm sie im Review-Blatt."
+
+["card.integratesItself"]
+en = "The card is signed off, and its plan integrates it by itself."
+de = "Die Karte ist abgezeichnet, und ihr Plan integriert sie von selbst."
+
+["card.unreviewedAgentConfig"]
+en = "Nobody reviewed this work, and it changes files agents or git take their configuration and hooks from ({files}). Have it reviewed first."
+de = "Niemand hat diese Arbeit geprüft, und sie ändert Dateien, aus denen Agenten oder Git ihre Konfiguration und Hooks lesen ({files}). Lass sie erst prüfen."
+
 ["card.takeOverPlanCard"]
 en = "This card belongs to a plan that runs by itself: its work is integrated into the plan's line, and the plan is taken over as a whole."
 de = "Diese Karte gehört zu einem Plan, der von selbst läuft: ihre Arbeit wird in die Linie des Plans integriert, und der Plan wird als Ganzes übernommen."

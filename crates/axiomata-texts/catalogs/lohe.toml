@@ -507,6 +507,11 @@ de = "{what}: {title}"
 en = "Taking it over conflicts in {files}; nothing was changed."
 de = "Die Übernahme stößt auf Konflikte in {files}; es wurde nichts geändert."
 
+# The owner's take-over of a card of a plan that runs by itself conflicted on the plan's line (L4b3).
+[takeOverReworked]
+en = "Integrating it into the plan's line conflicts in {files}; the card was put back to be done again on the line as it is now."
+de = "Die Integration in die Planlinie stößt auf Konflikte in {files}; die Karte wurde zurückgelegt und wird auf dem heutigen Stand der Linie neu gemacht."
+
 [planNotApproved]
 en = "The plan could not be approved: it is no draft any more, or it has no proposal."
 de = "Der Plan ließ sich nicht freigeben: Er ist kein Entwurf mehr, oder er hat keinen Vorschlag."
