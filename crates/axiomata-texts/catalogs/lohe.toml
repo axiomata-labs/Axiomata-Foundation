@@ -449,6 +449,50 @@ de = "Kein Zeilenumbruch am Ende der Datei"
 en = "The diff is cut off here"
 de = "Der Diff ist hier gekürzt"
 
+[diffAdded]
+en = "added"
+de = "hinzugefügt"
+
+[diffRemoved]
+en = "removed"
+de = "entfernt"
+
+[diffUnchanged]
+en = "unchanged"
+de = "unverändert"
+
+[diffLine]
+en = "line"
+de = "Zeile"
+
+[diffHidden]
+en = { one = "One line hidden", other = "{n} lines hidden" }
+de = { one = "Eine Zeile ausgeblendet", other = "{n} Zeilen ausgeblendet" }
+
+[diffUnfoldUp]
+en = "Show lines above"
+de = "Zeilen darüber zeigen"
+
+[diffUnfoldDown]
+en = "Show lines below"
+de = "Zeilen darunter zeigen"
+
+[diffUnfoldAll]
+en = "Show all lines"
+de = "Alle Zeilen zeigen"
+
+[diffDiscard]
+en = "Discard"
+de = "Verwerfen"
+
+[diffStage]
+en = "Stage"
+de = "Vormerken"
+
+[diffUnstage]
+en = "Unstage"
+de = "Nicht mehr vormerken"
+
 # The count of what needs the owner, and the notifications (L4b-11, L4b-12).
 [windowTitle]
 en = { one = "Lohe — one thing needs you", other = "Lohe — {n} things need you" }
@@ -576,6 +620,130 @@ de = "Was du dem Worker insgesamt sagst"
 en = { one = "Send back with one comment", other = "Send back with {n} comments" }
 de = { one = "Zurückgeben mit einem Kommentar", other = "Zurückgeben mit {n} Kommentaren" }
 
-[reviewMeta]
-en = "Round {n} · ready for {since}"
-de = "Runde {n} · bereit seit {since}"
+[giveBackPlain]
+en = "Send back"
+de = "Zurückgeben"
+
+[reviewNoFiles]
+en = "Nothing changed in this round."
+de = "In dieser Runde hat sich nichts geändert."
+
+[reviewReadOnly]
+en = "The worker is at work: you can read and comment, and decide once it is quiet."
+de = "Der Worker arbeitet: Du kannst lesen und kommentieren und entscheidest, wenn er still ist."
+
+[checkPending]
+en = "Not signed off yet"
+de = "Noch nicht freigegeben"
+
+[checkApprovedByOwner]
+en = "You signed it off"
+de = "Du hast freigegeben"
+
+[checkNotReviewedState]
+en = "The worker's folder changed since the review"
+de = "Der Ordner des Workers hat sich seit der Prüfung geändert"
+
+[checkStateUnknown]
+en = "Whether the folder is still the reviewed state cannot be told: the repository's config names a program"
+de = "Ob der Ordner noch der geprüfte Stand ist, lässt sich nicht sagen: die Git-Konfiguration nennt ein Programm"
+
+[checkNoRound]
+en = "No hand-in a reviewer saw yet"
+de = "Noch keine Abgabe, die ein Prüfer gesehen hat"
+
+[checkConflict]
+en = "Conflicts with {base} in {files}"
+de = "Konflikt mit {base} in {files}"
+
+[checkMergeUnchecked]
+en = "Merging into {base} was not tried: {why}"
+de = "Zusammenführen mit {base} nicht geprüft: {why}"
+
+[checkConfigSame]
+en = "Changes no agent configuration"
+de = "Ändert keine Agenten-Konfiguration"
+
+[checkWorkerBusy]
+en = "The worker is at work or waits for an answer"
+de = "Der Worker arbeitet oder wartet auf eine Antwort"
+
+[checkTestsRunning]
+en = "{task} runs …"
+de = "{task} läuft …"
+
+[checkTestsPassed]
+en = "{task} passed on this state"
+de = "{task} auf diesem Stand bestanden"
+
+[checkTestsFailed]
+en = "{task} failed (exit code {code})"
+de = "{task} fehlgeschlagen (Code {code})"
+
+[checkTestsStopped]
+en = "{task} stopped before it ended"
+de = "{task} wurde vor dem Ende abgebrochen"
+
+[checkTestsChanged]
+en = "{task} ran, but the worker's folder changed meanwhile"
+de = "{task} lief, aber der Ordner des Workers änderte sich dabei"
+
+[checkNoTests]
+en = "The project has no test task"
+de = "Das Projekt hat keinen Test-Task"
+
+[runTestsTip]
+en = "Runs the worker's code on your Mac, with your rights and without a sandbox, as a test by hand would"
+de = "Führt den Code des Workers auf deinem Mac aus, mit deinen Rechten und ohne Sandbox, wie ein Test von Hand"
+
+[viewOutput]
+en = "Show output"
+de = "Ausgabe ansehen"
+
+[takeOverTitle]
+en = "Take over #{id}"
+de = "#{id} übernehmen"
+
+[takeOverMessage]
+en = "Commit message"
+de = "Commit-Text"
+
+[takeOverDone]
+en = "Taken over into {base}, not pushed."
+de = "Übernommen nach {base}, nicht gepusht."
+
+[takeOverDrafts]
+en = { one = "One comment is not sent — take it over anyway?", other = "{n} comments are not sent — take it over anyway?" }
+de = { one = "Ein Kommentar ist nicht gesendet — trotzdem übernehmen?", other = "{n} Kommentare sind nicht gesendet — trotzdem übernehmen?" }
+
+[integrate]
+en = "Integrate into the plan's line"
+de = "In die Planlinie integrieren"
+
+[integrated]
+en = "Integrated into the plan's line."
+de = "In die Planlinie integriert."
+
+[integratesItself]
+en = "Its plan integrates it by itself"
+de = "Ihr Plan fügt sie von selbst ein"
+
+[integrateLeft]
+en = "The studio gave up integrating it; integrate it again from Flow"
+de = "Das Studio hat das Einfügen aufgegeben; füge sie in Flow erneut ein"
+
+[returnDone]
+en = "Sent back to the worker."
+de = "An den Worker zurückgegeben."
+
+[commentSave]
+en = "Save"
+de = "Speichern"
+
+[commentDelete]
+en = "Delete"
+de = "Löschen"
+
+[historyComments]
+en = { one = "one comment", other = "{n} comments" }
+de = { one = "ein Kommentar", other = "{n} Kommentare" }
