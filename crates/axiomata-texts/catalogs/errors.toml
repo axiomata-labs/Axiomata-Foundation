@@ -332,6 +332,46 @@ de = "Noch eine Runde bekommt nur eine Karte in Arbeit, die öfter als zweimal z
 en = "The card has no round {round}."
 de = "Die Karte hat keine Runde {round}."
 
+["review.commentSent"]
+en = "The comment went to the worker already and stays as it was sent."
+de = "Der Kommentar ist schon beim Worker und bleibt, wie er gesendet wurde."
+
+["review.nothingToSay"]
+en = "Say why the card goes back, in a few words or in comments on its lines."
+de = "Sag, warum die Karte zurückgeht, in ein paar Worten oder in Kommentaren zu ihren Zeilen."
+
+["review.tooLong"]
+en = "The note and the comments together are {over} bytes too long for the card's history; shorten them."
+de = "Text und Kommentare sind zusammen {over} Bytes zu lang für den Verlauf der Karte; kürze sie."
+
+["review.commentEmpty"]
+en = "A comment says something."
+de = "Ein Kommentar braucht ein paar Worte."
+
+["review.commentTooLong"]
+en = "A comment is at most {most} bytes."
+de = "Ein Kommentar hat höchstens {most} Bytes."
+
+["review.commentPlace"]
+en = "A comment names its file and a line counted from 1."
+de = "Ein Kommentar nennt seine Datei und eine Zeile ab 1."
+
+["review.cardEnded"]
+en = "The card is archived."
+de = "Die Karte ist archiviert."
+
+["review.noComment"]
+en = "There is no such comment."
+de = "Diesen Kommentar gibt es nicht."
+
+["review.tooManyComments"]
+en = "A card takes at most {most} comments at once; send it back first."
+de = "Eine Karte nimmt höchstens {most} Kommentare auf einmal; gib sie erst zurück."
+
+["review.integratesItself"]
+en = "The card is signed off and its plan is integrating it by itself; it can no longer be sent back."
+de = "Die Karte ist freigegeben, und ihr Plan fügt sie gerade von selbst ein; zurückgeben geht nicht mehr."
+
 ["card.notMarkedIntegrated"]
 en = "The work is on the line, but the card could not be marked as integrated."
 de = "Die Arbeit liegt auf der Linie, aber die Karte ließ sich nicht als integriert markieren."
