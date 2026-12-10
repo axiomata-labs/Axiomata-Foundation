@@ -861,3 +861,115 @@ de = "Die Boards ließen sich nicht lesen: {why}"
 [boardUnreadable]
 en = "The board could not be read: {why}"
 de = "Das Board ließ sich nicht lesen: {why}"
+
+[cardWorking]
+en = "at work"
+de = "läuft"
+
+[boardCancel]
+en = "Cancel"
+de = "Abbrechen"
+
+[boardActionFailed]
+en = "That did not work: {why}"
+de = "Das ging nicht: {why}"
+
+[boardNewCard]
+en = "New card"
+de = "Neue Karte"
+
+[boardNewCardPlaceholder]
+en = "Title of the new card, then Enter"
+de = "Titel der neuen Karte, dann Enter"
+
+[boardNewColumn]
+en = "New column"
+de = "Neue Spalte"
+
+[columnActions]
+en = "Column {name}"
+de = "Spalte {name}"
+
+[columnOpen]
+en = "Open"
+de = "Offen"
+
+[columnDoing]
+en = "In progress"
+de = "In Arbeit"
+
+[columnDone]
+en = "Done"
+de = "Fertig"
+
+[columnRename]
+en = "Rename"
+de = "Umbenennen"
+
+[columnDelete]
+en = "Delete"
+de = "Löschen"
+
+[columnName]
+en = "Name of the column"
+de = "Name der Spalte"
+
+[columnFixedProposal]
+en = "Proposals stay"
+de = "Vorschläge bleiben"
+
+[columnFixedReview]
+en = "Review stays"
+de = "Review bleibt"
+
+[columnDeleteAsk]
+en = "Delete the column “{name}”?"
+de = "Spalte „{name}“ löschen?"
+
+[columnDeleteMove]
+en = { one = "Its card goes to:", other = "Its {n} cards go to:" }
+de = { one = "Ihre Karte kommt nach:", other = "Ihre {n} Karten kommen nach:" }
+
+[columnDeleteWhere]
+en = "Column"
+de = "Spalte"
+
+[columnHoldsCards]
+en = "The column still holds cards: say where they go."
+de = "In der Spalte liegen noch Karten: sag, wohin sie kommen."
+
+[boardsNew]
+en = "New board"
+de = "Neues Board"
+
+[boardsCreate]
+en = "Create"
+de = "Anlegen"
+
+[boardsRename]
+en = "Rename"
+de = "Umbenennen"
+
+[boardsRenameAsk]
+en = "Rename the board"
+de = "Board umbenennen"
+
+[boardsDelete]
+en = "Delete"
+de = "Löschen"
+
+[boardsName]
+en = "Name of the board"
+de = "Name des Boards"
+
+[boardsDeleteAsk]
+en = "Delete the board “{name}”?"
+de = "Board „{name}“ löschen?"
+
+[boardsDeleteCards]
+en = { one = "Its card goes with it; a session working on it ends.", other = "Its {n} cards go with it; sessions working on them end." }
+de = { one = "Seine Karte geht mit; eine Sitzung daran endet.", other = "Seine {n} Karten gehen mit; Sitzungen daran enden." }
+
+[boardsDeleteEmpty]
+en = "It holds no card."
+de = "Es hat keine Karte."
