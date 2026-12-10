@@ -507,6 +507,11 @@ de = "{what}: {title}"
 en = "Taking it over conflicts in {files}; nothing was changed."
 de = "Die Übernahme stößt auf Konflikte in {files}; es wurde nichts geändert."
 
+# The owner's take-over went through, but not every step after it (L4b3).
+[takeOverUntidy]
+en = "Taken over, but not everything could be tidied up: the card or its worktree may still be there."
+de = "Übernommen, aber nicht alles ließ sich aufräumen: Die Karte oder ihr Worktree ist vielleicht noch da."
+
 # The owner's take-over of a card of a plan that runs by itself conflicted on the plan's line (L4b3).
 [takeOverReworked]
 en = "Integrating it into the plan's line conflicts in {files}; the card was put back to be done again on the line as it is now."

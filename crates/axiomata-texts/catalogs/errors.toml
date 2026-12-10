@@ -288,6 +288,18 @@ de = "Die Karte wurde schon übernommen."
 en = "This card is signed off already: take it over from its review sheet."
 de = "Diese Karte ist schon abgezeichnet: Übernimm sie im Review-Blatt."
 
+["card.ended"]
+en = "The card is archived or called off."
+de = "Die Karte ist archiviert oder abgesagt."
+
+["card.notAtWork"]
+en = "Only a card at work can be taken over without a review: an agent holds it, and it stands in a column for work in progress."
+de = "Ohne Review lässt sich nur eine Karte übernehmen, an der gearbeitet wird: Ein Agent hält sie, und sie steht in einer Spalte für laufende Arbeit."
+
+["card.changedWhileTakingOver"]
+en = "The work changed while it was being taken over; try again when the worker is quiet."
+de = "Die Arbeit hat sich während der Übernahme geändert; versuch es noch einmal, wenn der Worker ruht."
+
 ["card.integratesItself"]
 en = "The card is signed off, and its plan integrates it by itself."
 de = "Die Karte ist abgezeichnet, und ihr Plan integriert sie von selbst."
