@@ -262,7 +262,10 @@ impl Plugged {
         let result = work();
         let ends = store.data().ends + began.elapsed();
         store.data_mut().ends = ends;
-        store.set_epoch_deadline(ticks(ends.saturating_duration_since(Instant::now())));
+        // A call whose own time was up before it asked ends at its next check: at least one tick here would let a
+        // plugin that asks in a tight loop live on, a tick at a time.
+        let left = ends.saturating_duration_since(Instant::now());
+        store.set_epoch_deadline(if left.is_zero() { 0 } else { ticks(left) });
         result
     }
 }

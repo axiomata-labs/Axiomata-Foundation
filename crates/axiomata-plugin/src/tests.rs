@@ -946,7 +946,7 @@ fn caller_app() -> App {
         name: "caller".into(),
         package: "axiomata:caller".into(),
         interfaces: vec![Version::new(0, 1, 0)],
-        hooks: vec!["ask".into()],
+        hooks: vec!["ask".into(), "pester".into()],
         rights: vec![HOST.into()],
         places: Vec::new(),
         icons: Vec::new(),
@@ -961,7 +961,7 @@ fn caller_manifest(rights: &[&str]) -> Manifest {
         app: "caller".into(),
         description: "The tests' plugin that calls the app".into(),
         rights: rights.iter().map(|right| (*right).to_owned()).collect(),
-        provides: vec!["ask".into()],
+        provides: vec!["ask".into(), "pester".into()],
         sha256: sha256(CALLER),
         ..manifest("0.1.0")
     }
@@ -1055,4 +1055,22 @@ fn time_off_the_clock_does_not_end_a_plugin_and_time_on_it_does() {
     );
     let err = ask(&plugins, 300, false).expect_err("the wait counted");
     assert!(err.to_string().contains("took longer than 0.1 s"), "{err}");
+}
+
+#[test]
+fn a_plugin_that_asks_the_app_in_a_loop_still_ends_at_its_limit() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let limit = Duration::from_millis(100);
+    let plugins = caller_plugins(dir.path(), limit);
+    install_caller(&plugins, dir.path(), &[HOST]).expect("installed");
+    let started = Instant::now();
+    let err = plugins
+        .call::<(), ()>("caller", "pester", ())
+        .expect_err("it never returns by itself");
+    assert!(err.to_string().contains("took longer than 0.1 s"), "{err}");
+    assert!(
+        started.elapsed() < limit * 10,
+        "ended after {:?}",
+        started.elapsed()
+    );
 }

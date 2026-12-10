@@ -10,6 +10,8 @@ interface host {
 interface hooks {
     /// Asks the app to wait, then does a little work of its own, so the clock is looked at after the wait.
     ask: func(ms: u32, off-the-clock: bool) -> string;
+    /// Asks the app for nothing, off the clock, again and again: a plugin that would live on a tick at a time.
+    pester: func();
 }
 
 world caller {

@@ -20,6 +20,12 @@ impl hooks::Guest for Caller {
         std::hint::black_box(x);
         said
     }
+
+    fn pester() {
+        loop {
+            host::wait(0, true);
+        }
+    }
 }
 
 impl page::Guest for Caller {
