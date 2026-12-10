@@ -151,20 +151,31 @@ impl Source {
         }
     }
 
-    /// Fetches the manifest's and the component's bytes, and the release's tag if there is one.
+    /// Fetches the manifest's and the component's bytes.
     pub(crate) fn fetch(&self) -> Result<Fetched> {
+        let (manifest, wasm) = self.fetch_manifest()?;
+        Ok(Fetched {
+            manifest,
+            wasm: wasm.fetch()?,
+        })
+    }
+
+    /// Fetches the manifest alone, and where its component lies: a look for an update fetches the component only for
+    /// a newer version, so a daily look costs a publisher no more than a small file and the user's computer no
+    /// translation.
+    pub(crate) fn fetch_manifest(&self) -> Result<(Vec<u8>, Component)> {
         match self {
-            Self::Folder { path } => Ok(Fetched {
-                manifest: read_file(&path.join(MANIFEST), MAX_MANIFEST_BYTES)?,
-                wasm: read_file(&path.join(WASM), MAX_WASM_BYTES)?,
-            }),
+            Self::Folder { path } => Ok((
+                read_file(&path.join(MANIFEST), MAX_MANIFEST_BYTES)?,
+                Component::File(path.join(WASM)),
+            )),
             Self::Address { url } => {
                 let client = client()?;
                 let wasm_url = format!("{}{WASM}", url.trim_end_matches(MANIFEST));
-                Ok(Fetched {
-                    manifest: download(&client, url, MAX_MANIFEST_BYTES)?,
-                    wasm: download(&client, &wasm_url, MAX_WASM_BYTES)?,
-                })
+                Ok((
+                    download(&client, url, MAX_MANIFEST_BYTES)?,
+                    Component::Url(wasm_url),
+                ))
             }
             Self::GitHub { owner, repo } => {
                 let client = client()?;
@@ -181,7 +192,7 @@ impl Source {
                         .assets
                         .iter()
                         .find(|asset| asset.name == name)
-                        .map(|asset| &asset.browser_download_url)
+                        .map(|asset| asset.browser_download_url.clone())
                         .filter(|url| url.to_lowercase().starts_with(&own))
                 };
                 let (Some(manifest), Some(wasm)) = (asset(MANIFEST), asset(WASM)) else {
@@ -190,11 +201,26 @@ impl Source {
                         release.tag_name.chars().take(64).collect::<String>()
                     )));
                 };
-                Ok(Fetched {
-                    manifest: download(&client, manifest, MAX_MANIFEST_BYTES)?,
-                    wasm: download(&client, wasm, MAX_WASM_BYTES)?,
-                })
+                Ok((
+                    download(&client, &manifest, MAX_MANIFEST_BYTES)?,
+                    Component::Url(wasm),
+                ))
             }
+        }
+    }
+}
+
+/// Where a release's component lies, its manifest read.
+pub(crate) enum Component {
+    File(PathBuf),
+    Url(String),
+}
+
+impl Component {
+    pub(crate) fn fetch(self) -> Result<Vec<u8>> {
+        match self {
+            Self::File(path) => read_file(&path, MAX_WASM_BYTES),
+            Self::Url(url) => download(&client()?, &url, MAX_WASM_BYTES),
         }
     }
 }

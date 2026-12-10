@@ -538,23 +538,32 @@ impl Plugins {
     }
 
     /// Looks for a newer release of `id` — newer than the installed one and than one the user went back from;
-    /// `None` when there is none. Notes the time and what it found.
+    /// `None` when there is none. Notes the time before it looks (a source that fails is not asked again at every
+    /// start), and what it found. The component is fetched and translated only for a newer version.
     pub fn check(&self, id: &str) -> Result<Option<Offer>> {
         let state = self.state(id)?;
-        let offer = self.offer(state.source.clone())?;
-        let version = &offer.manifest.version;
+        self.change(id, |state| state.checked = Some(now()))?;
+        let (manifest_bytes, component) = state.source.fetch_manifest()?;
+        let manifest = Manifest::read(&manifest_bytes, &self.app)?;
+        let version = &manifest.version;
         let newer =
             version > &state.current && state.held_back.as_ref().is_none_or(|held| version > held);
         let available = newer.then(|| version.clone());
-        self.change(id, |state| {
-            state.checked = Some(now());
-            state.available = available;
-        })?;
-        Ok(newer.then_some(offer))
+        self.change(id, |state| state.available = available)?;
+        if !newer {
+            return Ok(None);
+        }
+        let fetched = source::Fetched {
+            manifest: manifest_bytes,
+            wasm: component.fetch()?,
+        };
+        self.offer_from(state.source, fetched).map(Some)
     }
 
     /// Looks for updates of every plugin not checked within [`CHECK_EVERY`]; an update that asks for nothing more
-    /// ([`Offer::asks_more`]) installs itself where the user allowed it, every other waits. Blocks on the network.
+    /// ([`Offer::asks_more`]) installs itself where the user allowed it (never for one from a folder:
+    /// [`Plugins::set_auto_update`]), every other waits. Whether it is allowed is read again just before, so a no
+    /// said meanwhile holds. Blocks on the network.
     pub fn check_due(&self) -> Vec<Checked> {
         let due = self.list().into_iter().filter(|installed| {
             installed
@@ -566,7 +575,10 @@ impl Plugins {
             let id = installed.manifest.id.clone();
             match self.check(&id) {
                 Ok(None) => Checked::Current(id),
-                Ok(Some(offer)) if installed.state.auto_update && !offer.asks_more() => {
+                Ok(Some(offer))
+                    if !offer.asks_more()
+                        && self.state(&id).is_ok_and(|state| state.auto_update) =>
+                {
                     let version = offer.manifest.version.clone();
                     match self.install(offer) {
                         Ok(_) => Checked::Updated { id, version },
@@ -613,15 +625,29 @@ impl Plugins {
         self.change(id, |state| state.enabled = enabled)
     }
 
-    /// Lets `id` update itself, or not.
+    /// Lets `id` update itself, or not. Not one from a folder: other programs may write there, and what they put
+    /// would run unasked.
     pub fn set_auto_update(&self, id: &str, auto: bool) -> Result<()> {
+        if auto && matches!(self.state(id)?.source, Source::Folder { .. }) {
+            return Err(Error::Conflict(format!(
+                "{id} comes from a folder: it is updated only when you say so"
+            )));
+        }
         self.change(id, |state| state.auto_update = auto)
     }
 
-    /// Grants or takes back one of the rights `id` asks for.
+    /// Whether `id` is installed — even one whose manifest no longer reads, which [`Plugins::installed`] refuses and
+    /// [`Plugins::remove`] still removes.
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.state(id).is_ok()
+    }
+
+    /// Grants one of the rights `id` asks for, or takes back one it holds — also one the version gone back to does
+    /// not ask for.
     pub fn set_right(&self, id: &str, right: &str, granted: bool) -> Result<()> {
         let installed = self.installed(id)?;
-        if !installed.manifest.rights.iter().any(|asked| asked == right) {
+        let held = !granted && installed.state.granted.iter().any(|had| had == right);
+        if !held && !installed.manifest.rights.iter().any(|asked| asked == right) {
             return Err(Error::Conflict(format!(
                 "{id} does not ask for the right {right}"
             )));
@@ -798,6 +824,11 @@ impl Plugins {
     /// Fetches and checks a plugin from `source`, translated into machine code.
     fn offer(&self, source: Source) -> Result<Offer> {
         let fetched = source.fetch()?;
+        self.offer_from(source, fetched)
+    }
+
+    /// Checks what `source` gave, translated into machine code.
+    fn offer_from(&self, source: Source, fetched: source::Fetched) -> Result<Offer> {
         let manifest = Manifest::read(&fetched.manifest, &self.app)?;
         if sha256(&fetched.wasm) != manifest.sha256 {
             return Err(Error::Checksum);

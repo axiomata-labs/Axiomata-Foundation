@@ -575,9 +575,12 @@ fn a_place_is_given_at_install_taken_back_by_the_user_and_asked_again_when_new()
 #[test]
 fn an_update_installs_itself_only_where_the_user_allowed_it() {
     let bench = Bench::installed(Duration::from_secs(2));
+    // A folder's plugin never updates itself by the user's switch (others may write a folder); the bench's release
+    // is one, so the state says it as a repository's would.
+    assert!(bench.plugins.set_auto_update("probe", true).is_err());
     bench
         .plugins
-        .set_auto_update("probe", true)
+        .change("probe", |state| state.auto_update = true)
         .expect("allowed");
     bench
         .plugins
@@ -1073,4 +1076,74 @@ fn a_plugin_that_asks_the_app_in_a_loop_still_ends_at_its_limit() {
         "ended after {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_look_for_an_update_fetches_only_the_manifest_until_it_is_newer_and_counts_even_when_it_fails()
+{
+    let bench = Bench::installed(Duration::from_secs(2));
+    let folder = bench.dir.path().join("release");
+    std::fs::remove_file(folder.join(manifest::WASM)).expect("component gone");
+    assert!(
+        bench.plugins.check("probe").expect("checked").is_none(),
+        "the same version: its component is never fetched"
+    );
+
+    bench
+        .plugins
+        .change("probe", |state| state.checked = None)
+        .expect("due");
+    std::fs::remove_file(folder.join(manifest::MANIFEST)).expect("manifest gone");
+    let checked = bench.plugins.check_due();
+    assert!(
+        matches!(&checked[..], [Checked::Failed { .. }]),
+        "{checked:?}"
+    );
+    assert!(
+        bench.plugins.check_due().is_empty(),
+        "a source that failed is not asked again within the day"
+    );
+
+    bench.release(&manifest("0.2.0"));
+    bench
+        .plugins
+        .change("probe", |state| state.checked = None)
+        .expect("due");
+    std::fs::remove_file(folder.join(manifest::WASM)).expect("component gone");
+    assert!(
+        bench.plugins.check("probe").is_err(),
+        "a newer version is fetched whole"
+    );
+}
+
+#[test]
+fn a_right_held_is_taken_back_even_where_the_version_gone_back_to_does_not_ask_for_it() {
+    let bench = Bench::installed(Duration::from_secs(2));
+    bench
+        .plugins
+        .change("probe", |state| {
+            state.granted.push("extra".to_owned());
+            state.granted.dedup();
+        })
+        .expect("held");
+    assert!(
+        bench.plugins.set_right("probe", "extra", true).is_err(),
+        "not granted where it is not asked for"
+    );
+    bench
+        .plugins
+        .set_right("probe", "extra", false)
+        .expect("taken back");
+    assert!(
+        !bench
+            .plugins
+            .installed("probe")
+            .unwrap()
+            .state
+            .granted
+            .contains(&"extra".to_owned())
+    );
+    assert!(bench.plugins.is_installed("probe"));
+    assert!(!bench.plugins.is_installed("nope"));
+    assert!(!bench.plugins.is_installed("../x"));
 }
