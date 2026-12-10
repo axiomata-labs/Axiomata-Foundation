@@ -757,3 +757,107 @@ de = "Löschen"
 [historyComments]
 en = { one = "one comment", other = "{n} comments" }
 de = { one = "ein Kommentar", other = "{n} Kommentare" }
+
+[boardsAtWork]
+en = { one = "one at work", other = "{n} at work" }
+de = { one = "eine in Arbeit", other = "{n} in Arbeit" }
+
+[boardsNone]
+en = "No board yet."
+de = "Noch kein Board."
+
+[boardShowBoard]
+en = "Board"
+de = "Board"
+
+[boardShowPlans]
+en = "Plans"
+de = "Pläne"
+
+[boardShow]
+en = "View"
+de = "Ansicht"
+
+[boardFilter]
+en = "Filter cards"
+de = "Karten filtern"
+
+[boardFilterDue]
+en = "Due by"
+de = "Fällig bis"
+
+[boardFilterPlan]
+en = "Plan"
+de = "Plan"
+
+[boardFilterArchive]
+en = "Archive"
+de = "Archiv"
+
+[cardDueToday]
+en = "due today"
+de = "heute fällig"
+
+[cardDueIn]
+en = { one = "due tomorrow", other = "due in {n} days" }
+de = { one = "morgen fällig", other = "in {n} Tagen fällig" }
+
+[cardOverdue]
+en = { one = "a day overdue", other = "{n} days overdue" }
+de = { one = "einen Tag überfällig", other = "{n} Tage überfällig" }
+
+[cardPlanSteps]
+en = "Plan {done}/{total}"
+de = "Plan {done}/{total}"
+
+[cardWaitsForYou]
+en = "waits for you"
+de = "wartet auf dich"
+
+[cardAsks]
+en = "asks: {question}"
+de = "fragt: {question}"
+
+[cardWaitsOn]
+en = "waits for {cards}"
+de = "wartet auf {cards}"
+
+[cardReturned]
+en = { one = "↩ sent back once", other = "↩ sent back {n} times" }
+de = { one = "↩ einmal zurückgegeben", other = "↩ {n}× zurückgegeben" }
+
+[cardFailed]
+en = "failed"
+de = "gescheitert"
+
+[cardCanceled]
+en = "called off"
+de = "abgebrochen"
+
+[boardFilterLabels]
+en = "Labels"
+de = "Labels"
+
+[boardFilterRemove]
+en = "Remove from the filter"
+de = "Aus dem Filter nehmen"
+
+[boardDueOverdue]
+en = "Overdue"
+de = "Überfällig"
+
+[boardDueToday]
+en = "Today"
+de = "Heute"
+
+[boardDueWeek]
+en = "Within a week"
+de = "Innerhalb einer Woche"
+
+[boardsListHide]
+en = "Hide the list of boards"
+de = "Liste der Boards ausblenden"
+
+[boardsListShow]
+en = "Show the list of boards"
+de = "Liste der Boards einblenden"
