@@ -4,13 +4,16 @@
 //!
 //! Epochs end a plugin only while its own code runs; a host function that blocks would hold the call past its
 //! deadline. WASI's waiting — `poll` and a pollable's `block`, which a sleep or a read of a stream comes down to — is
-//! therefore replaced by a trap: a plugin may not wait for anything.
+//! therefore replaced by a trap: a plugin may not wait for anything. An app's own import that must take long (Glut's
+//! `command`, which waits for the user and a command) runs it through [`Plugged::off_the_clock`], which keeps the
+//! time it took out of the plugin's limit.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use wasmtime::StoreContextMut;
 use wasmtime::component::{HasSelf, Resource, ResourceTable};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::p2::DynPollable;
@@ -178,24 +181,30 @@ impl ResourceLimiter for Budget {
     }
 }
 
-/// What one call of one plugin may reach: the data of its store.
-pub(crate) struct Plugged {
+/// What one call of one plugin may reach: the data of its store. An app's own imports
+/// ([`Plugins::open_with`](crate::Plugins::open_with)) see which plugin calls and what it was granted.
+pub struct Plugged {
     id: String,
     wasi: WasiCtx,
     table: ResourceTable,
-    pub budget: Budget,
+    pub(crate) budget: Budget,
     /// Its storage folder, only with the right `storage`.
     storage: Option<PathBuf>,
+    /// The rights the user granted when the call began.
+    granted: Vec<String>,
     language: String,
     log: LogSink,
     lines: u32,
+    /// When the call's time is up; moved on by the time spent off the clock.
+    ends: Instant,
 }
 
 impl Plugged {
-    pub fn new(
+    pub(crate) fn new(
         id: &str,
         memory_bytes: usize,
         storage: Option<PathBuf>,
+        granted: Vec<String>,
         language: String,
         log: LogSink,
     ) -> Self {
@@ -216,22 +225,51 @@ impl Plugged {
             table: ResourceTable::new(),
             budget,
             storage,
+            granted,
             language,
             log,
             lines: 0,
+            ends: Instant::now(),
         }
     }
 
     /// Opens a store for one call that ends after `limit`.
-    pub fn store(self, engine: &Engine, limit: Duration) -> Store<Self> {
+    pub(crate) fn store(mut self, engine: &Engine, limit: Duration) -> Store<Self> {
+        self.ends = Instant::now() + limit;
         let mut store = Store::new(engine, self);
         store.limiter(|plugged| &mut plugged.budget);
         store.set_hostcall_fuel(MAX_TRANSFER_BYTES);
-        let ticks = (limit.as_millis() / TICK.as_millis()).max(1);
-        store.set_epoch_deadline(u64::try_from(ticks).unwrap_or(u64::MAX));
+        store.set_epoch_deadline(ticks(limit));
         store.epoch_deadline_trap();
         store
     }
+
+    /// The id of the plugin that calls.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether the user granted `right` when the call began. A component importing an app's interface was asked
+    /// for its right at install, but the user may have taken it back since: an app's import checks here first.
+    pub fn granted(&self, right: &str) -> bool {
+        self.granted.iter().any(|granted| granted == right)
+    }
+
+    /// Runs `work` off the plugin's clock: the time it takes is added to the call's limit, so an app's import that
+    /// waits (for the user, for a command) does not end the plugin. Bounding `work` is the app's own task.
+    pub fn off_the_clock<R>(store: &mut StoreContextMut<'_, Self>, work: impl FnOnce() -> R) -> R {
+        let began = Instant::now();
+        let result = work();
+        let ends = store.data().ends + began.elapsed();
+        store.data_mut().ends = ends;
+        store.set_epoch_deadline(ticks(ends.saturating_duration_since(Instant::now())));
+        result
+    }
+}
+
+/// How many epoch ticks `time` is, at least one.
+fn ticks(time: Duration) -> u64 {
+    u64::try_from((time.as_millis() / TICK.as_millis()).max(1)).unwrap_or(u64::MAX)
 }
 
 /// Links everything a plugin may import: WASI P2 (nothing granted, no waiting) and the shared interfaces.

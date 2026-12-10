@@ -55,13 +55,15 @@ use wasmtime::component::{
     Component, ComponentNamedList, Instance, InstancePre, Lift, Linker, Lower, types::ComponentItem,
 };
 
-pub use host::{Level, LogSink};
-use host::{Machine, Plugged, lock};
+pub use host::{Level, LogSink, Plugged};
+use host::{Machine, lock};
 pub use manifest::Manifest;
 use manifest::{MANIFEST, STORAGE, WASM};
 /// The versions a manifest names, for an app to name its own.
 pub use semver;
 pub use source::{OURS, Source};
+/// The engine plugins run on, for an app that links imports of its own ([`Plugins::open_with`]).
+pub use wasmtime;
 
 /// The shared WIT package `axiomata:plugin`, for an app's world to include and for the plugins' templates.
 pub const WIT: &str = include_str!("../wit/plugin.wit");
@@ -321,6 +323,7 @@ struct Loaded {
     pre: InstancePre<Plugged>,
     exports: Vec<String>,
     storage: Option<PathBuf>,
+    granted: Vec<String>,
 }
 
 /// An enabled plugin's id and the hooks it answers.
@@ -355,10 +358,28 @@ impl Plugins {
         language: &str,
         log: LogSink,
     ) -> Result<Self> {
+        Self::open_with(root, app, limits, language, log, |_| Ok(()))
+    }
+
+    /// Opens them as [`Plugins::open`] does, with the app's own imports: `imports` adds to the linker every
+    /// interface of the app's package a plugin may import (`glut:plugin/command`), once for all its plugins. A
+    /// component importing one must ask for the right named like the interface; each function checks
+    /// [`Plugged::granted`] itself, since the user may take a right back, and runs what takes long
+    /// [`Plugged::off_the_clock`].
+    pub fn open_with(
+        root: PathBuf,
+        app: App,
+        limits: Limits,
+        language: &str,
+        log: LogSink,
+        imports: impl FnOnce(&mut Linker<Plugged>) -> wasmtime::Result<()>,
+    ) -> Result<Self> {
         let machine =
             Machine::new().map_err(|err| Error::Component(format!("no engine: {err:#}")))?;
-        let linker = host::linker(&machine.engine)
+        let mut linker = host::linker(&machine.engine)
             .map_err(|err| Error::Component(format!("no linker: {err:#}")))?;
+        imports(&mut linker)
+            .map_err(|err| Error::Component(format!("the app's imports: {err:#}")))?;
         Ok(Self {
             root,
             app,
@@ -686,6 +707,7 @@ impl Plugins {
             id,
             loaded.manifest.memory_bytes(),
             loaded.storage.clone(),
+            loaded.granted.clone(),
             language,
             Arc::clone(&self.log),
         );
@@ -729,6 +751,7 @@ impl Plugins {
             pre,
             exports,
             storage,
+            granted: state.granted.clone(),
         });
         // Kept only if nothing changed while it was read: a plugin switched off or a right taken back meanwhile is
         // read again at its next call.

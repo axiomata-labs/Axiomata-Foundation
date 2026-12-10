@@ -143,6 +143,20 @@ and by anyone who wants to. Scripts, the smaller sibling, chain what an app can 
   per plugin, wherever it is shown — a plugin wanting different pages per place (`show(place)`) is a later interface
   version. The Wortfilter 0.2.0 asks for it. Context as a right comes with Glut.
 
+## Glut (owner, 2026-12-10)
+
+Grilled in Glut's session; Glut's own plan is `glut-notes/plans/glut-plugins.md`. Glut is a host as Hauch is, and
+everything above holds there. What Glut adds: tools for its model first (step a), checks at its gate and hooks as
+plugins after (b), its places after its window (c); its rights `tool`, `files` (read only, through its guard) and
+`command` (through its gate, in its sandbox), `network` after. Calling a plugin's tool is never asked — what it does
+through Glut is, one by one. Only the owner installs; updates are looked for only in `glut` on its own.
+
+- **Built (2026-12-10): an app's own imports.** `Plugins::open_with` takes a closure that adds the app's interfaces to
+  the linker, once for all its plugins (`open` passes none, so Hauch is untouched). `Plugged` is public with two
+  views — `id()` and `granted(right)`, which an import checks first since a right may be taken back — and
+  `Plugged::off_the_clock`, which keeps the time an import waits (for the user, for a command) out of the plugin's
+  limit. `wasmtime` is re-exported. Tested with a second plugin, `tests/caller`.
+
 ## Later
 
 The free drawing surface (Q5), real signatures (Q4), places in Lirvel, the Studio and Glut, context as a right

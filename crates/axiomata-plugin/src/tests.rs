@@ -806,7 +806,14 @@ fn measure_the_cost_of_interrupting_and_of_a_fresh_instance() {
         let linker = host::linker(&engine).expect("a linker");
         let pre = linker.instantiate_pre(&component).expect("linked");
         let fresh = || {
-            let plugged = Plugged::new("probe", 64 << 20, None, "de".into(), Arc::clone(&log));
+            let plugged = Plugged::new(
+                "probe",
+                64 << 20,
+                None,
+                Vec::new(),
+                "de".into(),
+                Arc::clone(&log),
+            );
             let mut store = plugged.store(&engine, Duration::from_secs(60));
             let instance = pre.instantiate(&mut store).expect("an instance");
             (store, instance)
@@ -926,4 +933,126 @@ fn a_description_under_a_strange_language_or_hiding_what_it_says_is_refused() {
             "{language:?}"
         );
     }
+}
+
+/// The tests' second plugin (`tests/caller.wasm`, built by `tests/caller/build.sh`): it imports the app's own
+/// interface `axiomata:caller/host`.
+const CALLER: &[u8] = include_bytes!("../tests/caller.wasm");
+/// The right the caller's import needs: named like the interface.
+const HOST: &str = "host";
+
+fn caller_app() -> App {
+    App {
+        name: "caller".into(),
+        package: "axiomata:caller".into(),
+        interfaces: vec![Version::new(0, 1, 0)],
+        hooks: vec!["ask".into()],
+        rights: vec![HOST.into()],
+        places: Vec::new(),
+        icons: Vec::new(),
+        reserved: Vec::new(),
+    }
+}
+
+fn caller_manifest(rights: &[&str]) -> Manifest {
+    Manifest {
+        id: "caller".into(),
+        name: "Caller".into(),
+        app: "caller".into(),
+        description: "The tests' plugin that calls the app".into(),
+        rights: rights.iter().map(|right| (*right).to_owned()).collect(),
+        provides: vec!["ask".into()],
+        sha256: sha256(CALLER),
+        ..manifest("0.1.0")
+    }
+}
+
+/// The plugins of the caller's app, with its import `host.wait`: it sleeps on or off the plugin's clock and says
+/// who called and whether `host` is granted — refused when it is not.
+fn caller_plugins(dir: &Path, limit: Duration) -> Plugins {
+    let log: LogSink = Arc::new(|_, _, _| {});
+    Plugins::open_with(
+        dir.join("plugins"),
+        caller_app(),
+        Limits { call: limit },
+        "de",
+        log,
+        |linker| {
+            linker.instance("axiomata:caller/host@0.1.0")?.func_wrap(
+                "wait",
+                |mut store: wasmtime::StoreContextMut<'_, Plugged>,
+                 (ms, off): (u32, bool)|
+                 -> wasmtime::Result<(String,)> {
+                    if !store.data().granted(HOST) {
+                        return Err(wasmtime::format_err!("not granted: {HOST}"));
+                    }
+                    let wait = || std::thread::sleep(Duration::from_millis(ms.into()));
+                    if off {
+                        Plugged::off_the_clock(&mut store, wait);
+                    } else {
+                        wait();
+                    }
+                    Ok((format!("{} waited", store.data().id()),))
+                },
+            )
+        },
+    )
+    .expect("the plugins open")
+}
+
+fn install_caller(plugins: &Plugins, dir: &Path, rights: &[&str]) -> Result<()> {
+    let folder = dir.join("release");
+    release(&folder, &caller_manifest(rights), CALLER);
+    let offer = plugins.fetch(&folder.display().to_string())?;
+    plugins.install(offer).map(|_| ())
+}
+
+fn ask(plugins: &Plugins, ms: u32, off_the_clock: bool) -> Result<String> {
+    plugins
+        .call::<(u32, bool), (String,)>("caller", "ask", (ms, off_the_clock))
+        .map(|(said,)| said)
+}
+
+#[test]
+fn an_app_s_own_import_is_called_and_sees_the_plugin_and_a_right_taken_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let plugins = caller_plugins(dir.path(), Duration::from_secs(2));
+    install_caller(&plugins, dir.path(), &[HOST]).expect("installed");
+    assert_eq!(ask(&plugins, 0, false).expect("a call"), "caller waited");
+
+    plugins
+        .set_right("caller", HOST, false)
+        .expect("taken back");
+    let err = ask(&plugins, 0, false).expect_err("the import refuses");
+    assert!(err.to_string().contains("not granted: host"), "{err}");
+    plugins
+        .set_right("caller", HOST, true)
+        .expect("granted again");
+    assert_eq!(ask(&plugins, 0, false).expect("a call"), "caller waited");
+}
+
+#[test]
+fn a_plugin_importing_the_app_s_interface_without_its_right_is_refused_at_fetch() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let plugins = caller_plugins(dir.path(), Duration::from_secs(2));
+    let err = install_caller(&plugins, dir.path(), &[]).expect_err("refused");
+    assert!(
+        err.to_string()
+            .contains("without asking for the right host"),
+        "{err}"
+    );
+}
+
+#[test]
+fn time_off_the_clock_does_not_end_a_plugin_and_time_on_it_does() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let limit = Duration::from_millis(100);
+    let plugins = caller_plugins(dir.path(), limit);
+    install_caller(&plugins, dir.path(), &[HOST]).expect("installed");
+    assert_eq!(
+        ask(&plugins, 300, true).expect("the wait was off its clock"),
+        "caller waited"
+    );
+    let err = ask(&plugins, 300, false).expect_err("the wait counted");
+    assert!(err.to_string().contains("took longer than 0.1 s"), "{err}");
 }

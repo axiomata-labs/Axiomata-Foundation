@@ -1,0 +1,19 @@
+/// The world of the tests' second plugin: it calls an import of the app's own (`Plugins::open_with`).
+package axiomata:caller@0.1.0;
+
+/// What the app offers; importing it needs the right `host`.
+interface host {
+    /// The app waits `ms` milliseconds, off the plugin's clock or on it, and says who called and what it was granted.
+    wait: func(ms: u32, off-the-clock: bool) -> string;
+}
+
+interface hooks {
+    /// Asks the app to wait, then does a little work of its own, so the clock is looked at after the wait.
+    ask: func(ms: u32, off-the-clock: bool) -> string;
+}
+
+world caller {
+    include axiomata:plugin/base@0.1.0;
+    import host;
+    export hooks;
+}
