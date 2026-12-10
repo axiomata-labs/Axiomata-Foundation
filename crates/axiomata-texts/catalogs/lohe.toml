@@ -854,10 +854,10 @@ de = "Heute"
 en = "Within a week"
 de = "Innerhalb einer Woche"
 
-[boardsListHide]
-en = "Hide the list of boards"
-de = "Liste der Boards ausblenden"
+[boardsUnreadable]
+en = "The boards could not be read: {why}"
+de = "Die Boards ließen sich nicht lesen: {why}"
 
-[boardsListShow]
-en = "Show the list of boards"
-de = "Liste der Boards einblenden"
+[boardUnreadable]
+en = "The board could not be read: {why}"
+de = "Das Board ließ sich nicht lesen: {why}"
