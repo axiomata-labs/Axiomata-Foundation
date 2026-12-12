@@ -291,14 +291,33 @@ fn read_file(path: &Path, most: u64) -> Result<Vec<u8>> {
         what: path.display().to_string(),
         why,
     };
-    let length = std::fs::metadata(path)
-        .map_err(|err| failed(err.to_string()))?
-        .len();
-    if length > most {
+    // Only a plain file, read no further than `most`: a device reports no length (`/dev/zero`), a pipe never ends.
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Err(failed("no plain file".to_owned()));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Opening a pipe swapped in meanwhile would wait for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, NONBLOCK);
+    let file = options.open(path).map_err(|err| failed(err.to_string()))?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(failed("no plain file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, most + 1), &mut bytes)
+        .map_err(|err| failed(err.to_string()))?;
+    if bytes.len() as u64 > most {
         return Err(failed(format!("larger than {most} bytes")));
     }
-    std::fs::read(path).map_err(|err| failed(err.to_string()))
+    Ok(bytes)
 }
+
+/// `O_NONBLOCK`, which the standard library does not name.
+#[cfg(target_os = "linux")]
+const NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(target_os = "linux")))]
+const NONBLOCK: i32 = 0x0004;
 
 fn fetch_failed(what: &str, why: &str) -> Error {
     Error::Fetch {
@@ -309,4 +328,26 @@ fn fetch_failed(what: &str, why: &str) -> Error {
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().ok_or_else(|| Error::Source("no home folder".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_file;
+
+    #[test]
+    fn a_folder_s_file_is_read_only_when_plain_and_small_enough() {
+        let dir = std::env::temp_dir().join(format!("axiomata-plugin-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugin.json");
+        std::fs::write(&file, "1234").unwrap();
+        assert_eq!(read_file(&file, 4).unwrap(), b"1234");
+        assert!(read_file(&file, 3).is_err());
+        assert!(read_file(&dir, 100).is_err(), "a folder");
+        #[cfg(unix)]
+        assert!(
+            read_file(std::path::Path::new("/dev/zero"), 100).is_err(),
+            "a device"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
