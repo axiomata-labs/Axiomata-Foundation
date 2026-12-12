@@ -973,3 +973,373 @@ de = { one = "Seine Karte geht mit; eine Sitzung daran endet.", other = "Seine {
 [boardsDeleteEmpty]
 en = "It holds no card."
 de = "Es hat keine Karte."
+
+# The card's detail at the board's right (L4c3, L4c-11/12).
+
+[detailName]
+en = "Card #{id}"
+de = "Karte #{id}"
+
+[detailClose]
+en = "Close the card"
+de = "Karte schließen"
+
+[detailTitle]
+en = "Title"
+de = "Titel"
+
+[detailBody]
+en = "Text"
+de = "Text"
+
+[detailBodyEmpty]
+en = "No text yet — click to write one."
+de = "Noch kein Text — klicke, um einen zu schreiben."
+
+[detailBodyEdit]
+en = "Click to change the text"
+de = "Klicke, um den Text zu ändern"
+
+[detailLabels]
+en = "Labels"
+de = "Labels"
+
+[detailLabelsRemove]
+en = "Remove"
+de = "Entfernen"
+
+[detailLabelsPlaceholder]
+en = "Add a label"
+de = "Label hinzufügen"
+
+[detailDue]
+en = "Due"
+de = "Fällig"
+
+[detailDueNone]
+en = "No date"
+de = "Kein Datum"
+
+[detailDueClear]
+en = "Remove the date"
+de = "Datum entfernen"
+
+[detailAssignee]
+en = "Assigned to"
+de = "Zugewiesen an"
+
+[detailAssigneePlaceholder]
+en = "human:owner or agent:name"
+de = "human:owner oder agent:name"
+
+[detailAgentWork]
+en = "Agent work"
+de = "Agentenarbeit"
+
+[detailKind]
+en = "Kind"
+de = "Art"
+
+[detailKindPlaceholder]
+en = "implement, review, test, doc"
+de = "implement, review, test, doc"
+
+[detailTier]
+en = "Tier"
+de = "Stufe"
+
+[detailTierNone]
+en = "Not set"
+de = "Nicht gesetzt"
+
+[detailRole]
+en = "Role"
+de = "Rolle"
+
+[detailRolePlaceholder]
+en = "e.g. allrounder"
+de = "z. B. allrounder"
+
+[detailReason]
+en = "Reason"
+de = "Begründung"
+
+[detailReasonPlaceholder]
+en = "why this role"
+de = "warum diese Rolle"
+
+[detailPlan]
+en = "Plan"
+de = "Plan"
+
+[detailPlanNone]
+en = "No plan"
+de = "Kein Plan"
+
+[detailAcceptance]
+en = "Acceptance criteria"
+de = "Abnahmekriterien"
+
+[detailAcceptancePlaceholder]
+en = "How the reviewer sees that the card is done."
+de = "Woran der Prüfer erkennt, dass die Karte fertig ist."
+
+[detailNeeds]
+en = "Needs first"
+de = "Braucht zuerst"
+
+[detailNeedsNone]
+en = "Nothing — it can start."
+de = "Nichts — sie kann starten."
+
+[detailNeedsAdd]
+en = "Add…"
+de = "Hinzufügen…"
+
+[detailNeedsRemove]
+en = "No longer needed"
+de = "Nicht mehr nötig"
+
+[detailUsage]
+en = "Usage"
+de = "Verbrauch"
+
+[detailUsageNone]
+en = "No session worked on it yet."
+de = "Noch hat keine Sitzung daran gearbeitet."
+
+[detailUsageReviewer]
+en = "reviewer"
+de = "Prüfer"
+
+[detailUsageSteps]
+en = "{n} of {max} steps"
+de = "{n} von {max} Schritten"
+
+[detailUsageTokens]
+en = "{n} of {max} tokens"
+de = "{n} von {max} Tokens"
+
+[detailUsageMoney]
+en = "{n} of {max} $"
+de = "{n} von {max} $"
+
+[detailUsageUnmeasured]
+en = "Not measured"
+de = "Nicht gemessen"
+
+[detailUsageStopped]
+en = "Stopped: {why}"
+de = "Gestoppt: {why}"
+
+[detailHistory]
+en = "History"
+de = "Verlauf"
+
+[detailHistoryNone]
+en = "Nothing happened yet."
+de = "Noch ist nichts geschehen."
+
+[detailNotePlaceholder]
+en = "Write a note…"
+de = "Schreibe eine Notiz…"
+
+[detailNoteAdd]
+en = "Add the note"
+de = "Notiz anfügen"
+
+[detailFacts]
+en = "About the card"
+de = "Zur Karte"
+
+[detailCreated]
+en = "Created"
+de = "Angelegt"
+
+[detailWorkedBy]
+en = "Worked on by"
+de = "Bearbeitet von"
+
+[detailSignedBy]
+en = "Signed off by"
+de = "Abgenommen von"
+
+[detailLine]
+en = "Project line"
+de = "Projektlinie"
+
+[detailLineIntegrated]
+en = "On its plan's line"
+de = "Auf der Linie seines Plans"
+
+[detailLineTakenOver]
+en = "Taken over into the project"
+de = "Ins Projekt übernommen"
+
+[detailLineOpen]
+en = "Not in the project yet"
+de = "Noch nicht im Projekt"
+
+[detailArchived]
+en = "Archived"
+de = "Archiviert"
+
+[detailStart]
+en = "Start…"
+de = "Starten…"
+
+[detailStartPlan]
+en = "Start as a plan…"
+de = "Als Plan starten…"
+
+[detailStartPlanTip]
+en = "The card becomes a plan: a planner cuts it into steps, then it runs by itself"
+de = "Die Karte wird ein Plan: ein Planer zerlegt sie, dann läuft sie von selbst"
+
+[detailReviewStart]
+en = "Start review…"
+de = "Prüfung starten…"
+
+[detailApprove]
+en = "Accept the proposal"
+de = "Vorschlag annehmen"
+
+[detailCancel]
+en = "Cancel the work"
+de = "Arbeit abbrechen"
+
+[detailTakeOver]
+en = "Take over…"
+de = "Übernehmen…"
+
+[detailGiveBack]
+en = "Send back…"
+de = "Zurückgeben…"
+
+[detailStudio]
+en = "Open on the Studio page"
+de = "Auf der Seite Studio öffnen"
+
+[detailArchive]
+en = "Archive"
+de = "Archivieren"
+
+[detailRestore]
+en = "Restore"
+de = "Wiederherstellen"
+
+[detailDelete]
+en = "Delete"
+de = "Löschen"
+
+[detailDeleteSure]
+en = "Click again to delete"
+de = "Zum Löschen noch einmal klicken"
+
+[formProject]
+en = "Project"
+de = "Projekt"
+
+[formEngine]
+en = "Engine"
+de = "Engine"
+
+[formEngineTier]
+en = "The tier's own"
+de = "Die der Stufe"
+
+[formReviewerEngine]
+en = "Reviewer's engine"
+de = "Engine des Prüfers"
+
+[formAgentConfig]
+en = "Also when the work changes how agents are set up (.claude, .mcp.json, AGENTS.md…)"
+de = "Auch wenn die Arbeit ändert, wie Agenten eingerichtet sind (.claude, .mcp.json, AGENTS.md…)"
+
+[formStart]
+en = "Start"
+de = "Starten"
+
+[formStartPlan]
+en = "Make it a plan"
+de = "Zum Plan machen"
+
+[formReview]
+en = "Start the review"
+de = "Prüfung starten"
+
+[formNoProject]
+en = "No project yet that the card could run in."
+de = "Noch kein Projekt, in dem die Karte laufen könnte."
+
+[eventStarted]
+en = "started"
+de = "gestartet"
+
+[eventReported]
+en = "reported done"
+de = "als fertig gemeldet"
+
+[eventApproved]
+en = "signed off"
+de = "abgenommen"
+
+[eventReturned]
+en = "sent back"
+de = "zurückgegeben"
+
+[eventEscalated]
+en = "escalated"
+de = "hochgestuft"
+
+[eventLimitStop]
+en = "stopped at a limit"
+de = "an einer Grenze gestoppt"
+
+[eventInputRequired]
+en = "asked"
+de = "hat gefragt"
+
+[eventInputProvided]
+en = "answered"
+de = "beantwortet"
+
+[eventFailed]
+en = "failed"
+de = "gescheitert"
+
+[eventCanceled]
+en = "canceled"
+de = "abgebrochen"
+
+[eventReleased]
+en = "let go"
+de = "losgelassen"
+
+[eventTakenOver]
+en = "taken over"
+de = "übernommen"
+
+[eventIntegrated]
+en = "integrated"
+de = "integriert"
+
+[eventNote]
+en = "note"
+de = "Notiz"
+
+[detailRefused]
+en = "Lohe's service did not do it: the card may have changed in the meantime."
+de = "Lohes Dienst hat es nicht getan: Die Karte hat sich inzwischen vielleicht geändert."
+
+[detailTierLight]
+en = "Light"
+de = "Leicht"
+
+[detailTierMedium]
+en = "Medium"
+de = "Mittel"
+
+[detailTierHeavy]
+en = "Heavy"
+de = "Schwer"
