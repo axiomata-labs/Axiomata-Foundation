@@ -1351,3 +1351,397 @@ de = "Mittel"
 [detailTierHeavy]
 en = "Heavy"
 de = "Schwer"
+
+# The Boards page's plans (L4c-3): the board's plans at the left, the chosen plan at the right.
+
+[plansNew]
+en = "New plan"
+de = "Neuer Plan"
+
+[plansNone]
+en = "No plan on this board yet."
+de = "Noch kein Plan auf diesem Board."
+
+[plansPick]
+en = "Pick a plan, or make one: you write the goal, a planner breaks it into cards."
+de = "Wähle einen Plan oder lege einen an: Du schreibst das Ziel, ein Planer zerlegt es in Karten."
+
+[plansClosed]
+en = "Closed ({n})"
+de = "Geschlossen ({n})"
+
+[plansList]
+en = "Plans of the board"
+de = "Pläne des Boards"
+
+[plansName]
+en = "Name"
+de = "Name"
+
+[plansProject]
+en = "Project"
+de = "Projekt"
+
+[plansProjectNone]
+en = "Later"
+de = "Später"
+
+[plansCreate]
+en = "Create"
+de = "Anlegen"
+
+[plansCancel]
+en = "Cancel"
+de = "Abbrechen"
+
+[plansStatusDraft]
+en = "Draft"
+de = "Entwurf"
+
+[plansStatusApproved]
+en = "Released"
+de = "Freigegeben"
+
+[plansStatusClosed]
+en = "Closed"
+de = "Geschlossen"
+
+[plansRunsByItself]
+en = "runs by itself"
+de = "läuft von selbst"
+
+[plansAutoMode]
+en = "Auto mode"
+de = "Automodus"
+
+[plansWaitsForYou]
+en = "waits for you"
+de = "wartet auf dich"
+
+[plansHeld]
+en = "held back"
+de = "angehalten"
+
+[plansSteps]
+en = "{done} of {total} steps"
+de = "{done} von {total} Schritten"
+
+[plansSpentOf]
+en = "{spent} $ of {limit} $"
+de = "{spent} $ von {limit} $"
+
+[plansClose]
+en = "Close"
+de = "Schließen"
+
+[plansCloseTip]
+en = "Nothing starts from it any more, and its line is removed"
+de = "Nichts startet mehr daraus, und seine Linie wird entfernt"
+
+[plansCloseBlocked]
+en = "A session still works on a card of the plan: let it finish or release it first"
+de = "Eine Sitzung arbeitet noch an einer Karte des Plans: lass sie fertig werden oder gib sie erst frei"
+
+[plansDelete]
+en = "Delete"
+de = "Löschen"
+
+[plansDeleteSure]
+en = "Really delete"
+de = "Wirklich löschen"
+
+[plansDeleteTip]
+en = "Its cards stay on the board without a plan"
+de = "Seine Karten bleiben ohne Plan auf dem Board"
+
+[plansDeleteBlocked]
+en = "The plan still runs: take it over or close it first"
+de = "Der Plan läuft noch: Übernimm oder schließe ihn zuerst"
+
+[plansOrigin]
+en = "The goal of card #{id}. Once released, its steps run by themselves and the card follows them across the board."
+de = "Das Ziel von Karte #{id}. Nach der Freigabe laufen seine Schritte von selbst, und die Karte folgt ihnen über das Board."
+
+[plansGoal]
+en = "Goal"
+de = "Ziel"
+
+[plansGoalEmpty]
+en = "No goal yet. Click and write what should be there at the end."
+de = "Noch kein Ziel. Klicke und schreibe, was am Ende da sein soll."
+
+[plansSuggestion]
+en = "Sharpened goal suggested"
+de = "Geschärftes Ziel vorgeschlagen"
+
+[plansSuggestionText]
+en = "From the grilling session. It replaces your goal only when you take it."
+de = "Aus dem Gespräch mit der Grill-Sitzung. Es ersetzt dein Ziel erst, wenn du es übernimmst."
+
+[plansSuggestionTake]
+en = "Take it"
+de = "Übernehmen"
+
+[plansSuggestionDrop]
+en = "Discard"
+de = "Verwerfen"
+
+[plansPlanning]
+en = "Planning"
+de = "Planung"
+
+[plansPlanner]
+en = "Planner"
+de = "Planer"
+
+[plansGriller]
+en = "Grilling"
+de = "Grillen"
+
+[plansSeatWorking]
+en = "at work"
+de = "arbeitet"
+
+[plansSeatWaiting]
+en = "waits for you in its terminal"
+de = "wartet im Terminal auf dich"
+
+[plansTerminal]
+en = "Terminal"
+de = "Terminal"
+
+[plansPlannerRole]
+en = "Planner's role"
+de = "Rolle des Planers"
+
+[plansGrillRole]
+en = "Role for grilling"
+de = "Rolle fürs Grillen"
+
+[plansEngine]
+en = "Engine"
+de = "Engine"
+
+[plansEngineOfRole]
+en = "The role's"
+de = "Die der Rolle"
+
+[plansGrillAfter]
+en = "Grill afterwards"
+de = "Danach grillen"
+
+[plansGrillAfterText]
+en = "Once the planner has proposed its cards, a grilling session asks you about them in its terminal."
+de = "Sobald der Planer seine Karten vorgeschlagen hat, befragt dich eine Grill-Sitzung im Terminal dazu."
+
+[plansStartPlanner]
+en = "Start planner"
+de = "Planer starten"
+
+[plansNeedsGoal]
+en = "The planner needs a goal."
+de = "Der Planer braucht ein Ziel."
+
+[plansProposals]
+en = "Proposals ({n})"
+de = "Vorschläge ({n})"
+
+[plansProposalsNone]
+en = "No proposal waits for your yes."
+de = "Kein Vorschlag wartet auf dein Ja."
+
+[plansPlannerNothing]
+en = "The planner has proposed nothing yet."
+de = "Der Planer hat noch nichts vorgeschlagen."
+
+[plansNeeds]
+en = "needs {ids}"
+de = "braucht {ids}"
+
+[plansChanged]
+en = "changed by the planner"
+de = "vom Planer geändert"
+
+[plansRole]
+en = "Role"
+de = "Rolle"
+
+[plansTier]
+en = "Tier"
+de = "Stufe"
+
+[plansDoneWhen]
+en = "Done when:"
+de = "Fertig, wenn:"
+
+[plansAccept]
+en = "Accept"
+de = "Annehmen"
+
+[plansEdit]
+en = "Edit"
+de = "Bearbeiten"
+
+[plansDiscard]
+en = "Discard"
+de = "Verwerfen"
+
+[plansAddCard]
+en = "Add a card"
+de = "Karte hinzufügen"
+
+[plansRelease]
+en = "Release"
+de = "Freigabe"
+
+[plansReleasePlan]
+en = "Release plan"
+de = "Plan freigeben"
+
+[plansRunAuto]
+en = "Work through by itself"
+de = "Von selbst abarbeiten"
+
+[plansRunAutoText]
+en = "Cards start by themselves once what they need is done, as many at once as may; the review runs by itself."
+de = "Karten starten von selbst, sobald ihre Vorgänger fertig sind, so viele gleichzeitig wie möglich; die Prüfung läuft von selbst."
+
+[plansManualText]
+en = "The proposals go to the first open column; you start each card yourself."
+de = "Die Vorschläge wandern in die erste offene Spalte; jede Karte startest du selbst."
+
+[plansAutoRightsOn]
+en = "The plan's workers may run any command and edit without asking. A push stays refused — by patterns, not a sandbox: switch it on for cards you have read."
+de = "Die Bearbeiter des Plans dürfen jeden Befehl ausführen und ohne Nachfrage bearbeiten. Ein Push bleibt gesperrt — durch Muster, keine Sandbox: Schalte es für Karten ein, die du gelesen hast."
+
+[plansAutoRightsOff]
+en = "The plan's workers ask before a command their role does not allow."
+de = "Die Bearbeiter des Plans fragen vor Befehlen, die ihre Rolle nicht erlaubt."
+
+[plansAutoRightsRunning]
+en = "Applies to sessions that start from now on; running ones keep their rights."
+de = "Gilt für Sitzungen, die ab jetzt starten; laufende behalten ihre Rechte."
+
+[plansNotGrilled]
+en = "Its goal was not grilled yet. You can release it anyway."
+de = "Sein Ziel wurde noch nicht gegrillt. Freigeben kannst du ihn trotzdem."
+
+[plansSpend]
+en = "Limits and spending"
+de = "Grenzen und Ausgaben"
+
+[plansCostLimit]
+en = "Cost limit (USD)"
+de = "Kostengrenze (USD)"
+
+[plansSpentCost]
+en = "{n} $ of {max} $"
+de = "{n} $ von {max} $"
+
+[plansSpentTokens]
+en = "{n} of {max} tokens"
+de = "{n} von {max} Tokens"
+
+[plansToday]
+en = "Today the studio spent {spent} $ of {cap} $."
+de = "Heute hat das Studio {spent} $ von {cap} $ ausgegeben."
+
+[plansPaused]
+en = "Held back: {reason}. Nothing new of it starts until you go on."
+de = "Angehalten: {reason}. Nichts Neues daraus startet, bis du weitermachst."
+
+[plansResume]
+en = "Go on"
+de = "Weiter"
+
+[plansResumeTip]
+en = "Sets the plan's limit to what it spent plus a new budget"
+de = "Setzt die Grenze des Plans auf die bisherigen Ausgaben plus ein neues Budget"
+
+[plansDayCap]
+en = "The day's cap is reached ({reason}): no plan starts anything new before tomorrow."
+de = "Die Tagesgrenze ist erreicht ({reason}): Bis morgen startet kein Plan etwas Neues."
+
+[plansCards]
+en = "Cards of the plan"
+de = "Karten des Plans"
+
+[plansGaveUp]
+en = "Does not fit into the plan twice; the studio gave up. You decide."
+de = "Passt zweimal nicht in den Plan; das Studio hat aufgegeben. Du entscheidest."
+
+[plansIntegrateAgain]
+en = "Integrate again"
+de = "Erneut integrieren"
+
+[plansRedo]
+en = "Redo"
+de = "Neu machen"
+
+[plansTakeOver]
+en = "Take the plan over"
+de = "Plan übernehmen"
+
+[plansTakeOverText]
+en = "Every card lies on the plan's line. The work goes into the project's main branch, its commits apart while the branch has not moved. Nothing is pushed; a conflict is rolled back."
+de = "Alle Karten liegen auf der Linie des Plans. Die Arbeit geht in den Haupt-Branch des Projekts, ihre Commits bleiben getrennt, solange sich der Branch nicht bewegt hat. Nichts wird gepusht; ein Konflikt wird zurückgerollt."
+
+[plansStateProposed]
+en = "proposed"
+de = "vorgeschlagen"
+
+[plansStateReady]
+en = "ready"
+de = "bereit"
+
+[plansStateBlocked]
+en = "waits"
+de = "wartet"
+
+[plansStateWorking]
+en = "at work"
+de = "in Arbeit"
+
+[plansStatePlanned]
+en = "goal of a plan"
+de = "Ziel eines Plans"
+
+[plansStateAsks]
+en = "asks you"
+de = "fragt dich"
+
+[plansStateInReview]
+en = "in review"
+de = "in Prüfung"
+
+[plansStateDone]
+en = "done"
+de = "fertig"
+
+[plansStateVerified]
+en = "signed off"
+de = "abgezeichnet"
+
+[plansStateIntegrated]
+en = "on the line"
+de = "auf der Linie"
+
+[plansStateTakenOver]
+en = "taken over"
+de = "übernommen"
+
+[plansStateFailed]
+en = "failed"
+de = "fehlgeschlagen"
+
+[plansStateCanceled]
+en = "called off"
+de = "abgebrochen"
+
+[plansOriginRunning]
+en = "The goal of card #{id}: the card follows the plan's steps across the board."
+de = "Das Ziel von Karte #{id}: Die Karte folgt den Schritten des Plans über das Board."
+
+[plansGoalPlaceholder]
+en = "What should be there at the end?"
+de = "Was soll am Ende da sein?"
