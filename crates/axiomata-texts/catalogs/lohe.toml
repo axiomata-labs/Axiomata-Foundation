@@ -1028,9 +1028,17 @@ de = "Datum entfernen"
 en = "Assigned to"
 de = "Zugewiesen an"
 
-[detailAssigneePlaceholder]
-en = "human:owner or agent:name"
-de = "human:owner oder agent:name"
+[detailAssigneeNobody]
+en = "Nobody"
+de = "Niemand"
+
+[detailAssigneeYou]
+en = "You"
+de = "Du"
+
+[detailYou]
+en = "you"
+de = "du"
 
 [detailAgentWork]
 en = "Agent work"
