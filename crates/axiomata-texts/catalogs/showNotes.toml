@@ -10,5 +10,5 @@ en = "## Pronunciation"
 de = "## Aussprache"
 
 [wordsWaiting]
-en = { one = "1 new word waits for you in Hauch → Pronunciation; it is spoken already, strike or change it if it sounds wrong: {list}", other = "{n} new words wait for you in Hauch → Pronunciation; they are spoken already, strike or change what sounds wrong: {list}" }
-de = { one = "1 neues Wort wartet in Hauch → Aussprache auf dich; es gilt schon, streich oder ändere es, wenn es falsch klingt: {list}", other = "{n} neue Wörter warten in Hauch → Aussprache auf dich; sie gelten schon, streich oder ändere, was falsch klingt: {list}" }
+en = { one = "1 new word waits for you in Hauch → Pronunciation; it is spoken once you keep it, until then the voice says it as written: {list}", other = "{n} new words wait for you in Hauch → Pronunciation; they are spoken once you keep them, until then the voices say them as written: {list}" }
+de = { one = "1 neues Wort wartet in Hauch → Aussprache auf dich; es gilt erst, wenn du es behältst, bis dahin spricht die Stimme es, wie es geschrieben ist: {list}", other = "{n} neue Wörter warten in Hauch → Aussprache auf dich; sie gelten erst, wenn du sie behältst, bis dahin sprechen die Stimmen sie, wie sie geschrieben sind: {list}" }
