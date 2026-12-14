@@ -392,10 +392,6 @@ de = "Im Studio"
 en = "Open review"
 de = "Review öffnen"
 
-[comesWithKanban]
-en = "Comes with the Kanban"
-de = "Kommt mit dem Kanban"
-
 [comesWithStudio]
 en = "Comes with the Studio"
 de = "Kommt mit dem Studio"
@@ -1745,3 +1741,31 @@ de = "Das Ziel von Karte #{id}: Die Karte folgt den Schritten des Plans über da
 [plansGoalPlaceholder]
 en = "What should be there at the end?"
 de = "Was soll am Ende da sein?"
+
+[plansCostInvalid]
+en = "The cost limit must be a number above 0."
+de = "Die Kostengrenze muss eine Zahl über 0 sein."
+
+[plansClosedUntidy]
+en = "Closed, but its line could not be tidied up everywhere: {what}"
+de = "Geschlossen, aber die Linie ließ sich nicht überall aufräumen: {what}"
+
+[plansTakenOver]
+en = "The plan's work is in the project's branch ({commit})."
+de = "Die Arbeit des Plans ist im Zweig des Projekts ({commit})."
+
+[plansGrillFailed]
+en = "The grilling session could not be started."
+de = "Die Grill-Sitzung ließ sich nicht starten."
+
+[plansNeedsProject]
+en = "Pick the project the plan is planned in."
+de = "Wähle das Projekt, in dem der Plan geplant wird."
+
+[plansCardTitle]
+en = "Title of the new card"
+de = "Titel der neuen Karte"
+
+[plansDiscardSure]
+en = "Really discard"
+de = "Wirklich verwerfen"
