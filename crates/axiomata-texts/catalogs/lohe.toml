@@ -154,6 +154,10 @@ de = "Darstellung"
 en = "Window"
 de = "Fenster"
 
+[menuCloseInner]
+en = "Close"
+de = "Schließen"
+
 [menuClose]
 en = "Close Window"
 de = "Fenster schließen"
@@ -1927,3 +1931,148 @@ de = "Kein Sprachserver"
 [studioTaskRunning]
 en = "{name} running"
 de = "{name} läuft"
+
+# The Studio on the service (L4d1 CP3): projects, the tree, the files' banners.
+[studioNoProject]
+en = "No project yet"
+de = "Noch kein Projekt"
+
+[studioNoProjectLead]
+en = "Choose a folder with “New project …” in the projects."
+de = "Wähle in den Projekten mit „Neues Projekt …“ einen Ordner."
+
+[studioPickProject]
+en = "Make a project"
+de = "Projekt anlegen"
+
+[studioPickFolder]
+en = "Add"
+de = "Hinzufügen"
+
+[studioRenameProject]
+en = "Rename project"
+de = "Projekt umbenennen"
+
+[studioRename]
+en = "Rename"
+de = "Umbenennen"
+
+[studioProjectName]
+en = "Name"
+de = "Name"
+
+[studioCancel]
+en = "Cancel"
+de = "Abbrechen"
+
+[studioProjectRemoved]
+en = "{name} is off the list. The folders on disk stay."
+de = "{name} ist aus der Liste. Die Ordner auf der Platte bleiben."
+
+[studioUndo]
+en = "Undo"
+de = "Rückgängig"
+
+[studioProjectBusy]
+en = "Agents still work on it or their worktrees lie on disk ({running} running, {worktrees} worktrees): end or discard them first."
+de = "Darauf arbeiten noch Agenten oder liegen ihre Worktrees ({running} laufen, {worktrees} Worktrees): beende oder verwirf sie zuerst."
+
+[studioFolderMissing]
+en = "Not found on disk"
+de = "Auf der Platte nicht gefunden"
+
+[studioLoading]
+en = "Loading …"
+de = "Lädt …"
+
+[studioReadFolders]
+en = "Read the folders again"
+de = "Ordner neu lesen"
+
+[studioListTruncated]
+en = "More entries than shown"
+de = "Mehr Einträge als gezeigt"
+
+[studioShowHidden]
+en = "Show hidden files"
+de = "Versteckte Dateien zeigen"
+
+[studioHideHidden]
+en = "Hide hidden files"
+de = "Versteckte Dateien ausblenden"
+
+[studioPaneSoon]
+en = "This pane comes with its own step."
+de = "Diese Pane kommt in einem eigenen Schritt."
+
+[studioOpenFailed]
+en = "{name} could not be opened: {why}"
+de = "{name} ließ sich nicht öffnen: {why}"
+
+[studioLayoutUnreadable]
+en = "The stored arrangement could not be read; the project starts fresh."
+de = "Die gespeicherte Anordnung ließ sich nicht lesen; das Projekt beginnt neu."
+
+[studioBannerRecovery]
+en = "Unsaved text from {when} was found."
+de = "Ungespeicherter Text von {when} wurde gefunden."
+
+[studioBannerRecoveryChanged]
+en = "Unsaved text from {when} was found; the file changed since."
+de = "Ungespeicherter Text von {when} wurde gefunden; die Datei hat sich seither geändert."
+
+[studioRestore]
+en = "Restore"
+de = "Wiederherstellen"
+
+[studioDiscard]
+en = "Discard"
+de = "Verwerfen"
+
+[studioBannerExternal]
+en = "The file changed on disk while you edited it."
+de = "Die Datei hat sich auf der Platte geändert, während du sie bearbeitet hast."
+
+[studioBannerConfirmReload]
+en = "Reloading throws your changes away."
+de = "Neu laden wirft deine Änderungen weg."
+
+[studioReload]
+en = "Reload"
+de = "Neu laden"
+
+[studioReloadAnyway]
+en = "Reload anyway"
+de = "Trotzdem neu laden"
+
+[studioKeepMine]
+en = "Keep mine"
+de = "Meins behalten"
+
+[studioBannerOverwrite]
+en = "The file on disk is newer. Saving overwrites it."
+de = "Die Datei auf der Platte ist neuer. Speichern überschreibt sie."
+
+[studioOverwrite]
+en = "Overwrite"
+de = "Überschreiben"
+
+[studioBannerDeleted]
+en = "The file was deleted on disk. Saving writes it again."
+de = "Die Datei wurde auf der Platte gelöscht. Speichern schreibt sie neu."
+
+[studioBannerReloaded]
+en = "Reloaded from disk."
+de = "Von der Platte neu geladen."
+
+[studioBannerSaveFailed]
+en = "Could not save: {error}"
+de = "Speichern fehlgeschlagen: {error}"
+
+[studioBannerFileFailed]
+en = "Could not file the note: {error}"
+de = "Die Notiz ließ sich nicht ablegen: {error}"
+
+[studioDismiss]
+en = "Dismiss"
+de = "Ausblenden"
