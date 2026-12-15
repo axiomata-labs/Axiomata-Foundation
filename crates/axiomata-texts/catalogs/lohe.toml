@@ -1804,6 +1804,34 @@ de = "Seitenleiste ein- oder ausblenden"
 en = "Files"
 de = "Dateien"
 
+[studioProjects]
+en = "Projects"
+de = "Projekte"
+
+[studioNewProject]
+en = "New Project …"
+de = "Neues Projekt …"
+
+[studioAddFolder]
+en = "Add Folder …"
+de = "Ordner hinzufügen …"
+
+[studioRemoveProject]
+en = "Remove from the List"
+de = "Aus der Liste entfernen"
+
+[studioRemoveFolder]
+en = "Remove Folder"
+de = "Ordner entfernen"
+
+[studioMainFolder]
+en = "Main folder"
+de = "Hauptordner"
+
+[studioFolders]
+en = "Folders"
+de = "Ordner"
+
 [studioSearch]
 en = "Search"
 de = "Suche"
