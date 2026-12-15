@@ -1769,3 +1769,133 @@ de = "Titel der neuen Karte"
 [plansDiscardSure]
 en = "Really discard"
 de = "Wirklich verwerfen"
+
+# The Studio page (Lohe L4d, `docs/plans/lohe.md` §3f): its two modes, the side bar, the panes, the status pill.
+
+[studioMode]
+en = "View"
+de = "Ansicht"
+
+[studioCode]
+en = "Code"
+de = "Code"
+
+[studioAgents]
+en = "Agents"
+de = "Agenten"
+
+[studioAgentsSoon]
+en = "Your terminals, your own agents and the cards' sessions come here next."
+de = "Deine Terminals, deine eigenen Agenten und die Sitzungen der Karten kommen hier als Nächstes hin."
+
+[studioToggleMode]
+en = "Switch Code · Agents"
+de = "Code · Agenten umschalten"
+
+[studioSide]
+en = "Side bar"
+de = "Seitenleiste"
+
+[studioToggleSide]
+en = "Show or Hide the Side Bar"
+de = "Seitenleiste ein- oder ausblenden"
+
+[studioFiles]
+en = "Files"
+de = "Dateien"
+
+[studioSearch]
+en = "Search"
+de = "Suche"
+
+[studioSearchLead]
+en = "Searches every file of the project, as you type."
+de = "Durchsucht beim Tippen alle Dateien des Projekts."
+
+[studioGit]
+en = "Source control"
+de = "Versionskontrolle"
+
+[studioGitSoon]
+en = "Changes, commits and branches come here soon."
+de = "Änderungen, Commits und Branches kommen hier bald hin."
+
+[studioRun]
+en = "Run"
+de = "Ausführen"
+
+[studioRunSoon]
+en = "The project's tasks come here soon."
+de = "Die Tasks des Projekts kommen hier bald hin."
+
+[studioDebug]
+en = "Debug"
+de = "Debuggen"
+
+[studioDebugSoon]
+en = "Breakpoints, the stack and the variables come here soon."
+de = "Haltepunkte, der Stack und die Variablen kommen hier bald hin."
+
+[studioPanes]
+en = "Panes"
+de = "Panes"
+
+[studioGroupEmpty]
+en = "No file open"
+de = "Keine Datei offen"
+
+[studioGroupEmptyLead]
+en = "Pick one in the side bar."
+de = "Wähle eine in der Seitenleiste."
+
+[studioTabClose]
+en = "Close"
+de = "Schließen"
+
+[studioUnsaved]
+en = "Not saved"
+de = "Nicht gespeichert"
+
+[studioOpenGit]
+en = "Open source control"
+de = "Versionskontrolle öffnen"
+
+[studioChanges]
+en = { one = "1 change", other = "{n} changes" }
+de = { one = "1 Änderung", other = "{n} Änderungen" }
+
+[studioAhead]
+en = { one = "1 commit not pushed yet", other = "{n} commits not pushed yet" }
+de = { one = "1 Commit noch nicht gepusht", other = "{n} Commits noch nicht gepusht" }
+
+[studioBehind]
+en = { one = "1 commit to pull", other = "{n} commits to pull" }
+de = { one = "1 Commit zum Holen", other = "{n} Commits zum Holen" }
+
+[studioSpaces]
+en = { one = "1 space", other = "{n} spaces" }
+de = { one = "1 Leerzeichen", other = "{n} Leerzeichen" }
+
+[studioTabs]
+en = "Tab characters"
+de = "Tabulatoren"
+
+[studioWrap]
+en = "Wrap"
+de = "Umbruch"
+
+[studioWarnings]
+en = { one = "1 warning", other = "{n} warnings" }
+de = { one = "1 Warnung", other = "{n} Warnungen" }
+
+[studioErrors]
+en = { one = "1 error", other = "{n} errors" }
+de = { one = "1 Fehler", other = "{n} Fehler" }
+
+[studioNoServer]
+en = "No language server"
+de = "Kein Sprachserver"
+
+[studioTaskRunning]
+en = "{name} running"
+de = "{name} läuft"
