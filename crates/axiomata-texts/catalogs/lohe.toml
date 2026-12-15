@@ -1840,10 +1840,6 @@ de = "Ordner"
 en = "Search"
 de = "Suche"
 
-[studioSearchLead]
-en = "Searches every file of the project, as you type."
-de = "Durchsucht beim Tippen alle Dateien des Projekts."
-
 [studioGit]
 en = "Source control"
 de = "Versionskontrolle"
@@ -1992,6 +1988,66 @@ de = "Ordner neu lesen"
 [studioListTruncated]
 en = "More entries than shown"
 de = "Mehr Einträge als gezeigt"
+
+[studioQuickOpen]
+en = "Open File…"
+de = "Datei öffnen…"
+
+[studioFindInFiles]
+en = "Find in Files"
+de = "In Dateien suchen"
+
+[studioSearchPattern]
+en = "Search"
+de = "Suchen"
+
+[studioSearchInclude]
+en = "Files to include, e.g. *.rs, src/**"
+de = "Dateien einschließen, z. B. *.rs, src/**"
+
+[studioSearchExclude]
+en = "Files to exclude"
+de = "Dateien ausschließen"
+
+[studioMatchCase]
+en = "Match case"
+de = "Groß- und Kleinschreibung beachten"
+
+[studioWholeWord]
+en = "Whole word"
+de = "Nur ganze Wörter"
+
+[studioRegex]
+en = "Regular expression"
+de = "Regulärer Ausdruck"
+
+[studioSearching]
+en = "Searching …"
+de = "Sucht …"
+
+[studioSearchFound]
+en = "{matches} matches in {files} files"
+de = "{matches} Treffer in {files} Dateien"
+
+[studioSearchNothing]
+en = "Nothing found"
+de = "Nichts gefunden"
+
+[studioSearchTruncated]
+en = "More matches than shown"
+de = "Mehr Treffer als gezeigt"
+
+[studioQuickOpenName]
+en = "Files"
+de = "Dateien"
+
+[studioQuickOpenEmpty]
+en = "No file fits"
+de = "Keine Datei passt"
+
+[studioQuickOpenLoading]
+en = "Still reading folders …"
+de = "Liest noch Ordner …"
 
 [studioShowHidden]
 en = "Show hidden files"
