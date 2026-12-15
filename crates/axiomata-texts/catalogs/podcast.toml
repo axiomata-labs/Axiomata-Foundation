@@ -65,6 +65,14 @@ de = "Entwurf aufheben"
 en = "The script as written stays beside the edited one as <date>-entwurf.json, to compare."
 de = "Das Skript, wie es geschrieben wurde, bleibt als <Datum>-entwurf.json neben dem lektorierten liegen."
 
+[pace]
+en = "Speaking pace"
+de = "Sprechtempo"
+
+[paceHint]
+en = "How fast the voices speak, measured against their own pace: below 100 % slower, the pitch stays. Pauses and jingles keep their length. Kept in Hauch; the next episode speaks at it."
+de = "Wie schnell die Stimmen sprechen, gemessen an ihrem eigenen Tempo: unter 100 % langsamer, die Tonhöhe bleibt. Pausen und Jingles behalten ihre Länge. Hauch merkt es sich; die nächste Folge spricht so."
+
 [noVoices]
 en = "No cloned voice yet. Make one in Hauch (workshop or lab); it then appears here."
 de = "Noch keine geklonte Stimme. Leg eine in Hauch an (Werkstatt oder Labor), dann erscheint sie hier."
