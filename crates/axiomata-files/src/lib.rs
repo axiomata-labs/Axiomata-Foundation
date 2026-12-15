@@ -32,14 +32,14 @@ pub mod watch;
 
 pub use dir::{
     DirEntry, EntryKind, Listing, MAX_COUNT, MAX_LISTING, count_tree, delete_tree, list_dir,
-    make_dir, rename_entry,
+    make_dir, make_dirs, make_parent_dirs, rename_entry,
 };
 pub use error::FilesError;
 pub use file::{
     AUDIO_TYPES, Audio, IMAGE_TYPES, Image, LARGE_FILE_BYTES, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES,
     MAX_READ_BYTES, MAX_WRITE_BYTES, TextFile, Version, audio_mime, create_text, current_version,
-    delete, ensure_top_level_dir, image_from_bytes, image_mime, read_audio, read_image, read_text,
-    text_from_bytes, write_text,
+    delete, image_from_bytes, image_mime, read_audio, read_image, read_text, text_from_bytes,
+    write_text,
 };
 pub use grants::{Grant, GrantKind, GrantStore};
 pub use index::{FileIndex, MAX_INDEX, index_files};

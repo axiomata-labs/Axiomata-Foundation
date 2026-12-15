@@ -240,7 +240,12 @@ fn entry_of<'a>(
     }
     if names
         .iter()
-        .any(|n| VCS_DIRS.iter().any(|v| *n == OsStr::new(v)))
+        // Without case: APFS opens `.GIT` as `.git`.
+        .any(|n| {
+            VCS_DIRS
+                .iter()
+                .any(|v| n.to_str().is_some_and(|n| n.eq_ignore_ascii_case(v)))
+        })
     {
         return Err(refused(
             rel,
@@ -264,6 +269,72 @@ pub fn make_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
             other => errno(rel, &full)(other),
         }
     })
+}
+
+/// Makes the folder `rel` and every folder above it that is missing, one level at a time, each through the same
+/// pinned walk as [`make_dir`]: a link or a file in the way refuses the whole call and is never followed. A folder
+/// already there is fine — this is for a write into a new place (a note saved as `Area/New/note.md`), where the tree's
+/// "New folder" uses [`make_dir`] and wants to hear that the folder exists.
+///
+/// Errors:
+///     [`FilesError::Refused`] if the guard refuses a level (`..`, a rooted path, version-control data, a single
+///     picked file's root) or something other than a folder stands at one; an I/O error of the walk otherwise.
+pub fn make_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
+    let names = normal_components(rel)?;
+    let mut level = String::new();
+    for name in names {
+        if !level.is_empty() {
+            level.push('/');
+        }
+        // The components come from a `&str`, so each is UTF-8.
+        level.push_str(&name.to_string_lossy());
+        let full = root.path().join(&level);
+        let pinned = entry_of(root, &level, &full)?;
+        let is_dir = |pinned: &crate::pinned::Pinned<'_>| {
+            rustix::fs::statat(&pinned.dir, pinned.name, AtFlags::SYMLINK_NOFOLLOW)
+                .map(|stat| FileType::from_raw_mode(stat.st_mode as RawMode) == FileType::Directory)
+        };
+        match is_dir(&pinned) {
+            Ok(true) => continue,
+            Ok(false) => return Err(refused(&level, "something other than a folder is there")),
+            Err(Errno::NOENT) => {}
+            Err(other) => return Err(errno(&level, &full)(other)),
+        }
+        match rustix::fs::mkdirat(&pinned.dir, pinned.name, Mode::from_raw_mode(0o755)) {
+            Ok(()) => {}
+            // Made by someone else in between: fine as long as it is a folder.
+            Err(Errno::EXIST) if is_dir(&pinned) == Ok(true) => {}
+            Err(Errno::EXIST) => {
+                return Err(refused(&level, "something other than a folder is there"));
+            }
+            Err(other) => return Err(errno(&level, &full)(other)),
+        }
+    }
+    Ok(())
+}
+
+/// Makes every missing folder above the file `rel` ([`make_dirs`] of its parent); a file directly in the root needs
+/// none.
+///
+/// Errors:
+///     as [`make_dirs`].
+pub fn make_parent_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
+    // Refuse `..` and rooted paths before anything else, also when the parent is empty.
+    validate_components(Path::new(rel))?;
+    let Some(parent) = Path::new(rel)
+        .parent()
+        .and_then(Path::to_str)
+        .filter(|parent| !parent.is_empty())
+    else {
+        return Ok(());
+    };
+    // A parent already there is left to the write's own guard, as before: it may be reached through a link that stays
+    // inside a contained root, or lie in version-control data, which only making a folder refuses.
+    let existing = root.path().join(parent).canonicalize();
+    if existing.is_ok_and(|dir| dir.starts_with(root.path()) && dir.is_dir()) {
+        return Ok(());
+    }
+    make_dirs(root, parent)
 }
 
 /// Renames (or moves, inside the same root) the entry `from` to `to`. Never
@@ -659,6 +730,54 @@ mod tests {
             make_dir(&root, "missing/sub"),
             Err(FilesError::NotFound { .. })
         ));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn make_dirs_makes_the_missing_chain_and_takes_what_is_there() {
+        let (dir, root) = project();
+        make_dirs(&root, "src/new/deeper").unwrap();
+        assert!(dir.join("src/new/deeper").is_dir());
+        make_dirs(&root, "src/new/deeper").unwrap();
+        make_parent_dirs(&root, "Area/Sub/note.md").unwrap();
+        assert!(dir.join("Area/Sub").is_dir());
+        assert!(!dir.join("Area/Sub/note.md").exists());
+        make_parent_dirs(&root, "top.md").unwrap();
+        // A parent already there is the write's to judge, as before: a link inside a contained root, version-control
+        // data.
+        std::os::unix::fs::symlink(dir.join("src"), dir.join("inside")).unwrap();
+        fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        make_parent_dirs(&root, "inside/new.md").unwrap();
+        make_parent_dirs(&root, ".git/hooks/x").unwrap();
+        assert!(make_parent_dirs(&root, "inside/deeper/new.md").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn make_dirs_refuses_a_file_a_link_or_a_way_out() {
+        let (dir, root) = project();
+        for rel in [
+            "README.md/sub",
+            "../out",
+            "/etc/x",
+            ".git/x",
+            "src/.git",
+            ".GIT/x",
+        ] {
+            assert!(
+                matches!(make_dirs(&root, rel), Err(FilesError::Refused { .. })),
+                "{rel}"
+            );
+        }
+        assert!(matches!(
+            make_parent_dirs(&root, "../out/x.md"),
+            Err(FilesError::Refused { .. })
+        ));
+        let outside = temp_dir("axiomata-dir-outside");
+        std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+        assert!(make_dirs(&root, "linked/inside").is_err());
+        assert!(!outside.join("inside").exists());
+        let _ = fs::remove_dir_all(outside);
         let _ = fs::remove_dir_all(dir);
     }
 

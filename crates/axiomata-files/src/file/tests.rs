@@ -511,16 +511,21 @@ fn a_directory_root_must_be_a_directory() {
 }
 
 #[test]
-fn creates_one_new_top_level_directory_but_no_deeper_chain() {
+fn a_write_into_a_new_place_gets_its_folders_on_a_strict_root() {
     let fx = Fixture::new();
     let root = fx.root(LinkPolicy::Strict);
-    ensure_top_level_dir(&root, "Mail/topics.md").unwrap();
+    crate::make_parent_dirs(&root, "Mail/topics.md").unwrap();
     assert!(fx.dir.join("Mail").is_dir());
-    ensure_top_level_dir(&root, "Brand/New/deep.md").unwrap();
-    assert!(!fx.dir.join("Brand").exists());
-    ensure_top_level_dir(&root, "root.md").unwrap();
+    crate::make_parent_dirs(&root, "Brand/New/deep.md").unwrap();
+    write_text(&root, "Brand/New/deep.md", "x", None, 10).unwrap();
+    assert!(fx.dir.join("Brand/New/deep.md").is_file());
+    crate::make_parent_dirs(&root, "root.md").unwrap();
     for rel in ["../Escape/x.md", "/etc/Escape/x.md"] {
-        assert_eq!(kind(ensure_top_level_dir(&root, rel)), "Refused", "{rel}");
+        assert_eq!(
+            kind(crate::make_parent_dirs(&root, rel)),
+            "Refused",
+            "{rel}"
+        );
     }
 }
 

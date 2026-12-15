@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{FilesError, io, refused};
 use crate::pinned;
-use crate::root::{Root, validate_components};
+use crate::root::Root;
 
 /// Largest file the editor reads at all.
 pub const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
@@ -285,38 +285,6 @@ fn encode_image(rel: &str, mime: &'static str, bytes: &[u8]) -> Image {
         mime,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     }
-}
-
-/// If `rel`'s parent is a single missing directory directly under the root,
-/// creates exactly that one directory — so a write can open a new top-level
-/// area (a connector module's own notes folder) without a separate step.
-///
-/// Deliberately narrow: the guard needs a directory to exist before it can
-/// canonicalise and check it, so creating a whole chain would walk through
-/// directories before any of them were proven safe. A single segment under
-/// the already-canonical root has no unproven segment to walk through. A
-/// deeper missing parent is left alone, and the write that follows reports
-/// the real error. Anything already present under that name — a file, a
-/// symlink — is left for [`Root::resolve`] to judge.
-///
-/// Errors:
-///     [`FilesError::Refused`] for an absolute path or `..` (before anything
-///     is touched), [`FilesError::Io`] if `create_dir` itself fails.
-pub fn ensure_top_level_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
-    let rel_path = Path::new(rel);
-    validate_components(rel_path)?;
-    let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    let is_single_segment = parent.parent().is_some_and(|gp| gp.as_os_str().is_empty());
-    if !is_single_segment || root.only_file().is_some() {
-        return Ok(());
-    }
-    let full = root.path().join(parent);
-    if fs::symlink_metadata(&full).is_ok() {
-        return Ok(());
-    }
-    fs::create_dir(&full).map_err(io(&full))
 }
 
 /// The raster images the file service reads as pictures, `(extension, MIME type)`: the types the app's Markdown
