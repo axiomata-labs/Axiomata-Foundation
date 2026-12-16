@@ -2213,6 +2213,30 @@ de = "Installationsbefehl kopieren"
 en = "Copied: {command}"
 de = "Kopiert: {command}"
 
+[settingsLook]
+en = "Appearance"
+de = "Darstellung"
+
+[settingsTheme]
+en = "Theme"
+de = "Thema"
+
+[settingsThemeDetail]
+en = "Paper is light, Graphite is dark, System follows macOS."
+de = "Papier ist hell, Graphit ist dunkel, System folgt macOS."
+
+[settingsThemePapier]
+en = "Paper"
+de = "Papier"
+
+[settingsThemeGraphit]
+en = "Graphite"
+de = "Graphit"
+
+[settingsThemeSystem]
+en = "System"
+de = "System"
+
 [settingsKeys]
 en = "Keys"
 de = "Tasten"
