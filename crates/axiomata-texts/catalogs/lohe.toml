@@ -1990,12 +1990,12 @@ en = "Search"
 de = "Suchen"
 
 [studioSearchInclude]
-en = "Files to include, e.g. *.rs, src/**"
-de = "Dateien einschließen, z. B. *.rs, src/**"
+en = "Only in: *.rs, src/**"
+de = "Nur in: *.rs, src/**"
 
 [studioSearchExclude]
-en = "Files to exclude"
-de = "Dateien ausschließen"
+en = "Not in: *.lock"
+de = "Nicht in: *.lock"
 
 [studioMatchCase]
 en = "Match case"
@@ -2014,8 +2014,12 @@ en = "Searching …"
 de = "Sucht …"
 
 [studioSearchFound]
-en = "{matches} matches in {files} files"
-de = "{matches} Treffer in {files} Dateien"
+en = { one = "{matches} in 1 file", other = "{matches} in {n} files" }
+de = { one = "{matches} in 1 Datei", other = "{matches} in {n} Dateien" }
+
+[studioSearchMatches]
+en = { one = "1 match", other = "{n} matches" }
+de = { one = "1 Treffer", other = "{n} Treffer" }
 
 [studioSearchNothing]
 en = "Nothing found"
@@ -2198,12 +2202,16 @@ en = "Restart"
 de = "Neu starten"
 
 [studioServerMissing]
-en = "{server} is not installed."
-de = "{server} ist nicht installiert."
+en = "{server} not installed"
+de = "{server} nicht installiert"
 
 [studioCopyInstall]
 en = "Copy install command"
 de = "Installationsbefehl kopieren"
+
+[studioInstallCopied]
+en = "Copied: {command}"
+de = "Kopiert: {command}"
 
 [settingsKeys]
 en = "Keys"
