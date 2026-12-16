@@ -2132,3 +2132,31 @@ de = "Die Notiz ließ sich nicht ablegen: {error}"
 [studioDismiss]
 en = "Dismiss"
 de = "Ausblenden"
+
+[studioJumpBack]
+en = "Go Back"
+de = "Zurück"
+
+[studioJumpForward]
+en = "Go Forward"
+de = "Vorwärts"
+
+[studioNothingBack]
+en = "Nothing to go back to"
+de = "Nichts zum Zurückgehen"
+
+[studioNothingForward]
+en = "Nothing to go forward to"
+de = "Nichts zum Vorgehen"
+
+[studioViNotYet]
+en = "“{command}” comes with its own step."
+de = "„{command}“ kommt in einem eigenen Schritt."
+
+[studioViMarkElsewhere]
+en = "This mark lies in a file of another project."
+de = "Diese Marke liegt in einer Datei eines anderen Projekts."
+
+[studioViSaveFailed]
+en = "Vi's memory could not be saved: {error}"
+de = "Vis Gedächtnis ließ sich nicht speichern: {error}"
