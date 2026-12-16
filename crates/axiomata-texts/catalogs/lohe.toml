@@ -2245,6 +2245,18 @@ de = "Glas"
 en = "The desktop shows through the window, blurred. Off, every surface is solid."
 de = "Der Schreibtisch scheint verschwommen durch das Fenster. Aus: alle Flächen deckend."
 
+[settingsGlassStrength]
+en = "Glass strength"
+de = "Stärke des Glases"
+
+[settingsGlassStrengthDetail]
+en = "How much of the desktop shows through."
+de = "Wie viel vom Schreibtisch durchscheint."
+
+[settingsGlassPercent]
+en = "{n}%"
+de = "{n} %"
+
 [settingsKeys]
 en = "Keys"
 de = "Tasten"
