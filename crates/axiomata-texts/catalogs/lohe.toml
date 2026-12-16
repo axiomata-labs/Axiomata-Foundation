@@ -2237,6 +2237,14 @@ de = "Graphit"
 en = "System"
 de = "System"
 
+[settingsGlass]
+en = "Glass"
+de = "Glas"
+
+[settingsGlassDetail]
+en = "The desktop shows through the window, blurred. Off, every surface is solid."
+de = "Der Schreibtisch scheint verschwommen durch das Fenster. Aus: alle Flächen deckend."
+
 [settingsKeys]
 en = "Keys"
 de = "Tasten"
