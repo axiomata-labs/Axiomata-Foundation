@@ -34,21 +34,9 @@ de = "Einstellungen"
 en = "Editor, terminal, engines, roles and models"
 de = "Editor, Terminal, Engines, Rollen und Modelle"
 
-[soonOverview]
-en = "The overview comes in the next step: everything that needs you, across all projects and boards."
-de = "Der Überblick kommt im nächsten Schritt: alles, was dich braucht, über alle Projekte und Boards."
-
-[soonBoards]
-en = "The boards come with the Kanban step."
-de = "Die Boards kommen mit dem Kanban-Schritt."
-
-[soonStudio]
-en = "The Studio comes with its own step: panes with editor, terminal, diff and the plan's graph."
-de = "Das Studio kommt in einem eigenen Schritt: Panes mit Editor, Terminal, Diff und dem Graph des Plans."
-
 [soonSettings]
-en = "The settings come last in this round."
-de = "Die Einstellungen kommen als Letztes in dieser Runde."
+en = "Engines, roles and models come last in this round."
+de = "Engines, Rollen und Modelle kommen als Letztes in dieser Runde."
 
 [linkOwn]
 en = "Lohe's service runs in this window's program."
@@ -2160,3 +2148,71 @@ de = "Diese Marke liegt in einer Datei eines anderen Projekts."
 [studioViSaveFailed]
 en = "Vi's memory could not be saved: {error}"
 de = "Vis Gedächtnis ließ sich nicht speichern: {error}"
+
+[studioServerFailed]
+en = "No language server for {language}: {error}"
+de = "Kein Sprachserver für {language}: {error}"
+
+[studioServerEnded]
+en = "The language server {server} ended."
+de = "Der Sprachserver {server} hat sich beendet."
+
+[studioOpenLinkTitle]
+en = "Open this link in the browser?"
+de = "Diesen Link im Browser öffnen?"
+
+[studioOpenLink]
+en = "Open"
+de = "Öffnen"
+
+[studioPlaceNoFile]
+en = "The language server named no file that can be opened."
+de = "Der Sprachserver hat keine Datei genannt, die sich öffnen lässt."
+
+[settingsEditor]
+en = "Editor"
+de = "Editor"
+
+[settingsVi]
+en = "Vi keys"
+de = "Vi-Tasten"
+
+[settingsViDetail]
+en = "The editor takes its keys as Vi does, with modes, registers and marks."
+de = "Der Editor nimmt seine Tasten wie Vi, mit Modi, Registern und Marken."
+
+[settingsViClipboard]
+en = "Share the clipboard with Vi"
+de = "Zwischenablage mit Vi teilen"
+
+[settingsViClipboardDetail]
+en = "What you yank or delete in Vi goes to the clipboard, and p pastes from it."
+de = "Was du in Vi kopierst oder löschst, landet in der Zwischenablage, und p fügt aus ihr ein."
+
+[settingsSaveFailed]
+en = "The setting could not be saved: {error}"
+de = "Die Einstellung ließ sich nicht speichern: {error}"
+
+[studioServerRestart]
+en = "Restart"
+de = "Neu starten"
+
+[studioServerMissing]
+en = "The language server {server} is not installed."
+de = "Der Sprachserver {server} ist nicht installiert."
+
+[studioCopyInstall]
+en = "Copy command"
+de = "Befehl kopieren"
+
+[settingsKeys]
+en = "Keys"
+de = "Tasten"
+
+[settingsService]
+en = "Service"
+de = "Dienst"
+
+[studioServerGone]
+en = "The language server for this file no longer runs."
+de = "Der Sprachserver zu dieser Datei läuft nicht mehr."

@@ -1000,10 +1000,19 @@ impl Pane {
     /// Puts the cursor at the start of `line` (from 0, clamped into the text) and scrolls it to a third of the way
     /// down the view: a jump from a list of matches, a diagnostic, a line given on opening.
     pub fn go_to_line(&mut self, file: &mut OpenFile, line: usize) {
+        self.go_to(file, Pos::new(line, 0));
+    }
+
+    /// Puts the cursor at `at`, clamped into the text, and scrolls its line as [`Pane::go_to_line`] does: a place a
+    /// language server named in another file.
+    pub fn go_to(&mut self, file: &mut OpenFile, at: Pos) {
         self.enter(file);
-        let line = line.min(file.doc.rope().line_count() - 1);
-        file.doc
-            .set_selection(Selection::cursor(Pos::new(line, 0)), false);
+        let rope = file.doc.rope();
+        let line = at.line.min(rope.line_count() - 1);
+        let start = rope.offset_at(Pos::new(line, 0)).unwrap_or_default();
+        let length = rope.line(line).map_or(0, str::len);
+        let at = rope.pos_at(start + at.col.min(length));
+        file.doc.set_selection(Selection::cursor(at), false);
         self.leave(file);
         let row = self
             .layout

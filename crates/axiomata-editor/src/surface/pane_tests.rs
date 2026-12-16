@@ -1039,6 +1039,21 @@ fn going_to_a_line_opens_a_fold_over_it_and_keeps_inside_the_text() {
     one.close_pane(alone);
 }
 
+#[test]
+fn going_to_a_place_lands_on_its_character_and_keeps_inside_the_text() {
+    let (mut file, mut pane) = with(PaneOptions::default(), "let ü = 1;\nshort", 10);
+    pane.go_to(&mut file, Pos::new(0, 7));
+    assert_eq!(pane.selection().head, Pos::new(0, 7));
+    // Inside a character: its start. Past a line's or the text's end: the end of that line.
+    pane.go_to(&mut file, Pos::new(0, 5));
+    assert_eq!(pane.selection().head, Pos::new(0, 4));
+    pane.go_to(&mut file, Pos::new(0, 900));
+    assert_eq!(pane.selection().head, Pos::new(0, 11));
+    pane.go_to(&mut file, Pos::new(9, 3));
+    assert_eq!(pane.selection().head, Pos::new(1, 3));
+    file.close_pane(pane);
+}
+
 // ---- d3: find bar, snippets, more cursors, an agent's trail ----
 
 fn marks_of(frame: &Frame, kind: MarkKind) -> Vec<(usize, usize, usize)> {
