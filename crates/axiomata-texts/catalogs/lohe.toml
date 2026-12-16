@@ -2198,12 +2198,12 @@ en = "Restart"
 de = "Neu starten"
 
 [studioServerMissing]
-en = "The language server {server} is not installed."
-de = "Der Sprachserver {server} ist nicht installiert."
+en = "{server} is not installed."
+de = "{server} ist nicht installiert."
 
 [studioCopyInstall]
-en = "Copy command"
-de = "Befehl kopieren"
+en = "Copy install command"
+de = "Installationsbefehl kopieren"
 
 [settingsKeys]
 en = "Keys"
@@ -2216,3 +2216,344 @@ de = "Dienst"
 [studioServerGone]
 en = "The language server for this file no longer runs."
 de = "Der Sprachserver zu dieser Datei läuft nicht mehr."
+
+# The status pill (L4d-5): the rest of its words.
+
+[studioDetached]
+en = "Detached at {commit}"
+de = "Losgelöst bei {commit}"
+
+[studioNoUpstream]
+en = "{branch} follows no remote branch"
+de = "{branch} folgt keinem Branch auf einem Remote"
+
+[studioFollows]
+en = "{branch} follows {upstream}"
+de = "{branch} folgt {upstream}"
+
+[studioServerStarting]
+en = "Language server starting"
+de = "Sprachserver startet"
+
+[studioServerReady]
+en = "{server} is running"
+de = "{server} läuft"
+
+[studioServerStopped]
+en = "Language server ended"
+de = "Sprachserver beendet"
+
+# What the editor says: to a screen reader, on its find bar and cards, and in Vi's bottom row. German follows Vim's own
+# translation where Vim has one; the error numbers stay in front.
+
+[edPlace]
+en = "Line {line}, column {column}"
+de = "Zeile {line}, Spalte {column}"
+
+[edSelected]
+en = { one = "1 character selected", other = "{n} characters selected" }
+de = { one = "1 Zeichen markiert", other = "{n} Zeichen markiert" }
+
+[edChangedOnDisk]
+en = "changed on disk just now"
+de = "gerade auf der Platte geändert"
+
+[edChangedBy]
+en = "changed by {name} just now"
+de = "gerade von {name} geändert"
+
+[edFolded]
+en = { one = "1 line folded", other = "{n} lines folded" }
+de = { one = "1 Zeile eingeklappt", other = "{n} Zeilen eingeklappt" }
+
+[edFindInvalid]
+en = "Invalid pattern"
+de = "Ungültiges Muster"
+
+[edFindNothing]
+en = "No results"
+de = "Keine Treffer"
+
+[edFindPlace]
+en = "{at} of {count}"
+de = "{at} von {count}"
+
+[edFindCount]
+en = "{count} found"
+de = "{count} gefunden"
+
+[edFind]
+en = "Find"
+de = "Suchen"
+
+[edFindOptions]
+en = "Match case, whole word, regular expression"
+de = "Groß-/Kleinschreibung, ganzes Wort, regulärer Ausdruck"
+
+[edFindPrevious]
+en = "Previous match"
+de = "Vorheriger Treffer"
+
+[edFindNext]
+en = "Next match"
+de = "Nächster Treffer"
+
+[edFindAll]
+en = "All"
+de = "Alle"
+
+[edFindInSelection]
+en = "In selection"
+de = "In der Auswahl"
+
+[edFindClose]
+en = "Close"
+de = "Schließen"
+
+[edReplaceWith]
+en = "Replace with"
+de = "Ersetzen durch"
+
+[edReplaceOne]
+en = "Replace"
+de = "Ersetzen"
+
+[edReplaceAll]
+en = "Replace all"
+de = "Alle ersetzen"
+
+[edSuggestions]
+en = "Suggestions"
+de = "Vorschläge"
+
+[edDocumentation]
+en = "Documentation"
+de = "Dokumentation"
+
+[edCodeActions]
+en = "Code actions"
+de = "Code-Aktionen"
+
+[edDefinitions]
+en = "Definitions"
+de = "Definitionen"
+
+[edImplementations]
+en = "Implementations"
+de = "Implementierungen"
+
+[edTypeDefinitions]
+en = "Type definitions"
+de = "Typdefinitionen"
+
+[edUses]
+en = "Uses"
+de = "Verwendungen"
+
+[edSignature]
+en = "Signature"
+de = "Signatur"
+
+[edDetails]
+en = "Details"
+de = "Details"
+
+[edFix]
+en = "Fix…"
+de = "Beheben…"
+
+[edError]
+en = "Error"
+de = "Fehler"
+
+[edWarning]
+en = "Warning"
+de = "Warnung"
+
+[edInformation]
+en = "Information"
+de = "Information"
+
+[edHint]
+en = "Hint"
+de = "Hinweis"
+
+[edNoServer]
+en = "No language server for this file"
+de = "Kein Sprachserver für diese Datei"
+
+[edNoDefinitions]
+en = "No definition found"
+de = "Keine Definition gefunden"
+
+[edNoImplementations]
+en = "No implementation found"
+de = "Keine Implementierung gefunden"
+
+[edNoTypeDefinitions]
+en = "No type definition found"
+de = "Keine Typdefinition gefunden"
+
+[edNoUses]
+en = "No uses found"
+de = "Keine Verwendung gefunden"
+
+[edNoActions]
+en = "No code actions here"
+de = "Hier gibt es keine Code-Aktionen"
+
+[edServerHasNoActions]
+en = "The language server offers no code actions"
+de = "Der Sprachserver bietet keine Code-Aktionen an"
+
+[edReadOnly]
+en = "The file is read-only"
+de = "Die Datei ist schreibgeschützt"
+
+[edTextChanged]
+en = "The text changed meanwhile; nothing was done"
+de = "Der Text hat sich inzwischen geändert, es ist nichts passiert"
+
+[edChangesNothing]
+en = "“{title}” changes nothing"
+de = "„{title}“ ändert nichts"
+
+[edServerFailed]
+en = "The language server failed: {reason}"
+de = "Der Sprachserver meldet einen Fehler: {reason}"
+
+[edCannotRename]
+en = "This cannot be renamed"
+de = "Das lässt sich nicht umbenennen"
+
+[edOtherFilesNotEdited]
+en = "The language server’s changes to other files were not made"
+de = "Die Änderungen des Sprachservers an anderen Dateien wurden nicht gemacht"
+
+[edOtherFilesNotOpen]
+en = "Changes to files not open here were not made"
+de = "Änderungen an Dateien, die hier nicht offen sind, wurden nicht gemacht"
+
+[viRecording]
+en = "recording @{register}"
+de = "Aufzeichnung @{register}"
+
+[viPatternNotFound]
+en = "E486: Pattern not found: {pattern}"
+de = "E486: Muster nicht gefunden: {pattern}"
+
+[viPatternError]
+en = "E486: {error}"
+de = "E486: {error}"
+
+[viPatternTooExpensive]
+en = "Pattern too expensive: {pattern}"
+de = "Muster zu aufwendig: {pattern}"
+
+[viNoPreviousRegex]
+en = "E35: No previous regular expression"
+de = "E35: Kein vorheriger regulärer Ausdruck"
+
+[viNotAnEditorCommand]
+en = "E492: Not an editor command: {command}"
+de = "E492: Kein Editor-Befehl: {command}"
+
+[viNoRangeAllowed]
+en = "E481: No range allowed"
+de = "E481: Kein Bereich erlaubt"
+
+[viOnlyReload]
+en = "E32: Only :e! (reload) is supported"
+de = "E32: Nur :e! (neu laden) geht"
+
+[viArgumentRequired]
+en = "E471: Argument required"
+de = "E471: Argument erforderlich"
+
+[viGlobalNeedsCommand]
+en = "E471: Argument required: :g needs a command (:g/pat/d, :g/pat/s//x/, :g/pat/normal …)"
+de = "E471: Argument erforderlich: :g braucht einen Befehl (:g/pat/d, :g/pat/s//x/, :g/pat/normal …)"
+
+[viTrailingCharacters]
+en = "E488: Trailing characters: {text}"
+de = "E488: Überschüssige Zeichen: {text}"
+
+[viUnknownOption]
+en = "E518: Unknown option: {option}"
+de = "E518: Unbekannte Option: {option}"
+
+[viMarkNotSet]
+en = "E20: Mark not set"
+de = "E20: Markierung nicht gesetzt"
+
+[viInvalidAddress]
+en = "E14: Invalid address"
+de = "E14: Ungültige Adresse"
+
+[viInvalidRange]
+en = "E16: Invalid range"
+de = "E16: Ungültiger Bereich"
+
+[viNoStringUnderCursor]
+en = "E348: No string under cursor"
+de = "E348: Keine Zeichenfolge unter dem Cursor"
+
+[viNoPreviousCommand]
+en = "E30: No previous command line"
+de = "E30: Keine vorherige Befehlszeile"
+
+[viNoWriteSinceChange]
+en = "E37: No write since last change (add ! to override)"
+de = "E37: Seit der letzten Änderung nicht gespeichert (! erzwingt)"
+
+[viNotModifiable]
+en = "E21: Cannot make changes, 'modifiable' is off"
+de = "E21: Keine Änderungen möglich, 'modifiable' ist aus"
+
+[viReadOnlyWrite]
+en = "E45: 'readonly' option is set (add ! to override)"
+de = "E45: 'readonly' ist gesetzt (! erzwingt)"
+
+[viGlobalRecursive]
+en = "E147: Cannot do :global recursive"
+de = "E147: :global geht nicht verschachtelt"
+
+[viLetterDelimiter]
+en = "E146: Regular expressions can't be delimited by letters"
+de = "E146: Reguläre Ausdrücke lassen sich nicht mit Buchstaben begrenzen"
+
+[viConfirmInGlobal]
+en = "E: :s with the c flag is not supported inside :g"
+de = "E: :s mit dem Flag c geht nicht innerhalb von :g"
+
+[viNotInReadOnly]
+en = "Not available in a read-only view"
+de = "In einer Leseansicht nicht verfügbar"
+
+[viWrappedToStart]
+en = "Wrapped to the start"
+de = "Am Anfang weitergesucht"
+
+[viWrappedToEnd]
+en = "Wrapped to the end"
+de = "Am Ende weitergesucht"
+
+[viReplaceWith]
+en = "replace with {text} (y/n/a/q/l)?"
+de = "durch {text} ersetzen (y/n/a/q/l)?"
+
+[viSubstitutions]
+en = { one = "1 substitution", other = "{n} substitutions" }
+de = { one = "1 Ersetzung", other = "{n} Ersetzungen" }
+
+[viSubstitutionsOnLines]
+en = { one = "{count} substitutions on 1 line", other = "{count} substitutions on {n} lines" }
+de = { one = "{count} Ersetzungen in 1 Zeile", other = "{count} Ersetzungen in {n} Zeilen" }
+
+[studioNextProblem]
+en = "{problems}: go to the next"
+de = "{problems}: zum nächsten springen"
+
+[studioReadOnly]
+en = "Read-only"
+de = "Nur lesen"

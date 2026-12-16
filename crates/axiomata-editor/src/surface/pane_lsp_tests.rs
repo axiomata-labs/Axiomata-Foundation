@@ -182,6 +182,13 @@ fn problems_are_waved_under_marked_in_the_gutter_counted_and_f8_goes_to_them() {
     assert_eq!(pane.selection(), Selection::cursor(Pos::new(1, 4)));
     pane.key(&mut file, &key("F8"), Millis(0)).unwrap();
     assert_eq!(pane.selection(), Selection::cursor(Pos::new(2, 4)));
+    // One severity alone: round at the end, past the others; none of it leaves the cursor where it is.
+    pane.go_to_next_of(&mut file, Severity::Error);
+    assert_eq!(pane.selection(), Selection::cursor(Pos::new(1, 4)));
+    pane.go_to_next_of(&mut file, Severity::Error);
+    assert_eq!(pane.selection(), Selection::cursor(Pos::new(1, 4)));
+    pane.go_to_next_of(&mut file, Severity::Hint);
+    assert_eq!(pane.selection(), Selection::cursor(Pos::new(1, 4)));
     file.close_pane(pane);
 }
 

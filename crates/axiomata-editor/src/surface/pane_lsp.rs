@@ -529,6 +529,18 @@ impl Pane {
         self.go_to_pos(file, at);
     }
 
+    /// The cursor goes to the next problem of `severity`, round at the end: a host that counts them leads there.
+    pub fn go_to_next_of(&mut self, file: &mut OpenFile, severity: Severity) {
+        let found = file
+            .lsp
+            .as_ref()
+            .and_then(|lsp| lsp.diagnostics.next_of(self.sel.head, severity))
+            .map(|d| d.range.start);
+        if let Some(at) = found {
+            self.go_to_pos(file, at);
+        }
+    }
+
     /// One cursor at `at`, shown.
     fn go_to_pos(&mut self, file: &mut OpenFile, at: Pos) {
         self.enter(file);

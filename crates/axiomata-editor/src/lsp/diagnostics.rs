@@ -303,6 +303,15 @@ impl DiagnosticSet {
             .or_else(|| self.all.first())
     }
 
+    /// The next problem of `severity` after `p`, wrapping round; `None` when there are none.
+    #[must_use]
+    pub fn next_of(&self, p: Pos, severity: Severity) -> Option<&Diagnostic> {
+        let mut such = self.all.iter().filter(|d| d.severity == severity);
+        such.clone()
+            .find(|d| d.range.start > p)
+            .or_else(|| such.next())
+    }
+
     /// The previous problem before `p`, wrapping round; `None` when there are none.
     #[must_use]
     pub fn previous(&self, p: Pos) -> Option<&Diagnostic> {
