@@ -2261,6 +2261,34 @@ de = "{n} %"
 en = "Keys"
 de = "Tasten"
 
+[settingsColours]
+en = "Colours"
+de = "Farben"
+
+[settingsColoursOwn]
+en = "Lohe"
+de = "Lohe"
+
+[settingsColoursLight]
+en = "In Paper"
+de = "In Papier"
+
+[settingsColoursLightDetail]
+en = "The colours of code while the window is light."
+de = "Die Farben für Code, solange das Fenster hell ist."
+
+[settingsColoursDark]
+en = "In Graphite"
+de = "In Graphit"
+
+[settingsColoursDarkDetail]
+en = "The colours of code while the window is dark."
+de = "Die Farben für Code, solange das Fenster dunkel ist."
+
+[settingsColoursSample]
+en = "Sample of the colours"
+de = "Beispiel für die Farben"
+
 [settingsService]
 en = "Service"
 de = "Dienst"
