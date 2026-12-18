@@ -1780,6 +1780,62 @@ de = "Agenten"
 en = "Your terminals, your own agents and the cards' sessions come here next."
 de = "Deine Terminals, deine eigenen Agenten und die Sitzungen der Karten kommen hier als Nächstes hin."
 
+[studioOwnAgents]
+en = "Your agents"
+de = "Eigene Agenten"
+
+[studioCardSessions]
+en = "Cards"
+de = "Karten"
+
+[studioTerminals]
+en = "Terminals"
+de = "Terminals"
+
+[studioNewTerminal]
+en = "New terminal"
+de = "Neues Terminal"
+
+[studioAgentReady]
+en = "ready"
+de = "bereit"
+
+[studioAgentRuns]
+en = "runs"
+de = "läuft"
+
+[studioAgentWorks]
+en = "works"
+de = "arbeitet"
+
+[studioAgentEnded]
+en = "ended · take over or discard"
+de = "beendet · übernehmen oder verwerfen"
+
+[studioAgentStart]
+en = "Start {agent}"
+de = "{agent} starten"
+
+[studioPause]
+en = "Pause"
+de = "Pausieren"
+
+[studioMail]
+en = "Mail"
+de = "Post"
+
+[studioAsksToRun]
+en = "{agent} asks to run"
+de = "{agent} möchte ausführen"
+
+[studioAnswerInTerminal]
+en = "In the terminal"
+de = "Im Terminal"
+
+[studioSessionUsage]
+en = "Used of the card's limits"
+de = "Verbraucht von den Grenzen der Karte"
+
 [studioToggleMode]
 en = "Switch Code · Agents"
 de = "Code · Agenten umschalten"
