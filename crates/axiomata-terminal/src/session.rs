@@ -420,6 +420,40 @@ impl Sessions {
         Ok((!names.is_empty()).then(|| format!("{} (in the background)", names.join(", "))))
     }
 
+    /// The program in the terminal's foreground, when that is not the shell at its prompt. Programs the shell keeps
+    /// in the background are left out: a prompt's helpers (a git status daemon) run there for as long as the shell
+    /// does, and a view naming the terminal or asking before closing it goes by what the owner started in front.
+    ///
+    /// # Errors
+    ///
+    /// When the session is gone or it cannot be told.
+    pub fn foreground_program(&self, id: SessionId) -> Result<Option<String>, SessionError> {
+        let job = {
+            let sessions = self.lock();
+            let session = sessions.get(&id).ok_or(SessionError::Unknown(id))?;
+            session.pty.foreground_job()
+        };
+        let pid = job.map_err(|err| SessionError::Foreground(err.to_string()))?;
+        // `ps` takes a moment: it runs after the lock is let go, so the sessions' output does not wait on it.
+        Ok(pid.map(program_name))
+    }
+
+    /// The folder the session's shell is in now, after the owner's `cd`s; `None` when it cannot be told (the shell
+    /// ended, the system would not say). A view keeps it so the terminal opens there again.
+    ///
+    /// # Errors
+    ///
+    /// When there is no session `id`.
+    pub fn folder(&self, id: SessionId) -> Result<Option<PathBuf>, SessionError> {
+        let shell = {
+            let sessions = self.lock();
+            let session = sessions.get(&id).ok_or(SessionError::Unknown(id))?;
+            session.pty.shell_pid()
+        };
+        // Asking the system takes a moment: after the lock is let go, so the sessions' output does not wait on it.
+        Ok(shell.and_then(folder_of))
+    }
+
     /// Reads the session's screen under the lock and queues what `input` makes of it.
     fn send_input(
         &self,
@@ -803,6 +837,28 @@ fn command_name(comm: &str) -> String {
         .unwrap_or_default()
         .trim_start_matches('-')
         .to_owned()
+}
+
+/// The working folder of process `pid`: Linux links it under `/proc`, macOS says it through `lsof`.
+fn folder_of(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    }
+    let out = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    cwd_in_lsof(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The path of the first `n` field of `lsof -F` output: its `p` (process) and `f` (descriptor) lines come first.
+fn cwd_in_lsof(listing: &str) -> Option<PathBuf> {
+    listing
+        .lines()
+        .find_map(|line| line.strip_prefix('n'))
+        .filter(|path| path.starts_with('/'))
+        .map(PathBuf::from)
 }
 
 /// A process's command name (`ps -o comm=`), or its id when it cannot be read.

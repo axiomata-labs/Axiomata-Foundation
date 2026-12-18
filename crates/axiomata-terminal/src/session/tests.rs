@@ -217,6 +217,64 @@ fn a_folder_that_is_not_there_is_an_error() {
 }
 
 #[test]
+fn the_folder_of_a_shell_follows_its_cd() {
+    let (sessions, events) = recording();
+    let start = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let inner_path = start.join(format!("axiomata-terminal-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&inner_path).unwrap();
+    let options = SpawnOptions {
+        cwd: Some(start.clone()),
+        ..sh("true")
+    };
+    let id = sessions.spawn(options).unwrap();
+    assert_eq!(sessions.folder(id).unwrap(), Some(start));
+    let mut viewer = Viewer::default();
+    sessions
+        .write(
+            id,
+            format!("cd '{}' && echo moved\n", inner_path.display()).into_bytes(),
+        )
+        .unwrap();
+    assert!(wait_for(&events, id, &mut viewer, "\nmoved"));
+    assert_eq!(sessions.folder(id).unwrap(), Some(inner_path.clone()));
+    sessions.close(id);
+    std::fs::remove_dir(&inner_path).unwrap();
+    assert!(matches!(sessions.folder(id), Err(SessionError::Unknown(_))));
+}
+
+#[test]
+fn only_a_program_in_front_is_the_foreground_program() {
+    let (sessions, events) = recording();
+    let id = sessions.spawn(sh("sleep 30 & echo started")).unwrap();
+    let mut viewer = Viewer::default();
+    assert!(wait_for(&events, id, &mut viewer, "\nstarted"));
+    assert_eq!(
+        sessions.foreground_program(id).unwrap(),
+        None,
+        "a job in the background"
+    );
+    sessions.write(id, b"sleep 30\n".to_vec()).unwrap();
+    let until = Instant::now() + WAIT;
+    let mut seen = None;
+    while seen.is_none() && Instant::now() < until {
+        seen = sessions.foreground_program(id).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen.as_deref(), Some("sleep"));
+    sessions.close(id);
+}
+
+#[test]
+fn the_folder_is_the_path_of_lsofs_name_field() {
+    assert_eq!(
+        cwd_in_lsof("p123\nfcwd\nn/Users/a b/c\n"),
+        Some(PathBuf::from("/Users/a b/c"))
+    );
+    assert_eq!(cwd_in_lsof("p123\nfcwd\n"), None);
+    assert_eq!(cwd_in_lsof("nrelative\n"), None);
+}
+
+#[test]
 fn a_frame_carries_only_what_changed_and_a_whole_one_everything() {
     let mut terminal = Terminal::new(3, 10);
     let mut sent = Sent::default();

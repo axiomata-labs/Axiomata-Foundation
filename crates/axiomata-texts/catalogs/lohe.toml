@@ -1796,6 +1796,26 @@ de = "Terminals"
 en = "New terminal"
 de = "Neues Terminal"
 
+[studioTerminalBusy]
+en = "“{program}” is still running"
+de = "„{program}“ läuft noch"
+
+[studioTerminalMaybeBusy]
+en = "Something may still be running in it"
+de = "Darin läuft vielleicht noch etwas"
+
+[studioTerminalBusyDetail]
+en = "Closing the terminal ends it."
+de = "Schließt du das Terminal, endet es."
+
+[studioTerminalClose]
+en = "Close terminal"
+de = "Terminal schließen"
+
+[studioTerminalKeep]
+en = "Keep it running"
+de = "Weiterlaufen lassen"
+
 [studioAgentReady]
 en = "ready"
 de = "bereit"
