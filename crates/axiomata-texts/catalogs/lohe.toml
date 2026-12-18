@@ -1832,6 +1832,10 @@ de = "arbeitet"
 en = "ended · take over or discard"
 de = "beendet · übernehmen oder verwerfen"
 
+[studioAgentNotRunning]
+en = "This agent is not running. Click it in the side bar to start it."
+de = "Dieser Agent läuft nicht. Ein Klick in der Leiste startet ihn."
+
 [studioAgentStart]
 en = "Start {agent}"
 de = "{agent} starten"
