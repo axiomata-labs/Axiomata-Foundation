@@ -191,6 +191,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "axiomata-projects"
+version = "0.1.0"
+dependencies = [
+ "axiomata-files",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "axiomata-quick-open"
 version = "0.1.0"
 

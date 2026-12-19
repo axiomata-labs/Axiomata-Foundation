@@ -1,0 +1,23 @@
+[package]
+name = "axiomata-projects"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Which project a folder belongs to: the main folder of its git repository, found through git's files alone, in the form an app keeps with a session. No database and no list of sessions: those stay with the app."
+
+[dependencies]
+# Git's small files are read through its guard: bounded, regular files only, no link out of the folder.
+axiomata-files = { path = "../axiomata-files" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

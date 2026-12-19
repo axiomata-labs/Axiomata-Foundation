@@ -52,6 +52,10 @@ jeder App.
 
 1. `axiomata-projects` in Axiomata-Foundation, mit Tests für Hauptordner, Worktree mit und ohne Rückverweis,
    gelöschter Worktree, Kopie ohne `.git`, Temp-Ordner, Unterordner.
+   **Gebaut 2026-12-19.** Dazu entschieden: Ein Worktree ohne Rückverweis gehört zu keinem Projekt (bei Glut stand er
+   für sich selbst), ebenso ein Home-Ordner in git. Ein Submodul ist ein eigenes Projekt, in jedem Worktree dasselbe.
+   Worktrees eines Repositorys ohne `.git` im Hauptordner (bare, Submodul, `--separate-git-dir`) stehen für sich.
+   Kopien mit eigenem `.git` (Gluts Arena-Klone) erkennt die Kiste nicht: Da gibt der Aufrufer das Projekt mit (F5).
 2. Glut nutzt ihn: Projekt beim Anlegen in die Session schreiben, Gluts eigene Ableitung und „Ordner fehlt“/Umziehen
    zurückbauen (Glut-Session).
 3. Alte Sessions einmal zuordnen, nicht löschen: Worktree-Reste zu ihrem Repository, Testordner und Temp-Ordner zu
