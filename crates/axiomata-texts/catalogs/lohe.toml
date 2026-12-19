@@ -1829,8 +1829,8 @@ en = "works"
 de = "arbeitet"
 
 [studioAgentEnded]
-en = "ended · take over or discard"
-de = "beendet · übernehmen oder verwerfen"
+en = "ended"
+de = "beendet"
 
 [studioAgentNotRunning]
 en = "This agent is not running. Click it in the side bar to start it."
@@ -1847,6 +1847,90 @@ de = "Pausieren"
 [studioMail]
 en = "Mail"
 de = "Post"
+
+[studioResume]
+en = "Resume"
+de = "Fortsetzen"
+
+[studioAgentPaused]
+en = "paused"
+de = "pausiert"
+
+[studioPausedLead]
+en = "This session rests. Its work, its card and its conversation stay; Resume goes on with them."
+de = "Diese Sitzung ruht. Ihre Arbeit, ihre Karte und ihr Gespräch bleiben; Fortsetzen macht damit weiter."
+
+[studioEndedLead]
+en = "This session has ended. Its work is still there."
+de = "Diese Sitzung ist beendet. Ihre Arbeit ist noch da."
+
+[studioStartAgain]
+en = "Start"
+de = "Starten"
+
+[studioMailOpen]
+en = "Read the conversation with this session and write to it"
+de = "Das Gespräch mit dieser Sitzung lesen und ihr schreiben"
+
+[studioMailNone]
+en = "No mail yet. What you write lands in this session's inbox."
+de = "Noch keine Post. Was du schreibst, landet im Postfach dieser Sitzung."
+
+[studioMailWrite]
+en = "Write to this session"
+de = "Dieser Sitzung schreiben"
+
+[studioMailSend]
+en = "Send"
+de = "Senden"
+
+[studioMailUnread]
+en = "not read yet"
+de = "noch nicht gelesen"
+
+[studioMailLate]
+en = "Kept, but the session is not running: it reads it once it goes on."
+de = "Liegt im Postfach, aber die Sitzung läuft nicht: Sie liest es, sobald sie weitermacht."
+
+[studioMailOwner]
+en = "You"
+de = "Du"
+
+[studioDiscardWork]
+en = "Discard the work on card #{card}?"
+de = "Die Arbeit an Karte #{card} verwerfen?"
+
+[studioDiscardWorkDetail]
+en = "Its session ends, its worktree and branch are deleted, also what was never committed. The card waits in its open column again; a plan that runs by itself starts it anew."
+de = "Die Sitzung endet, ihr Worktree und ihr Branch werden gelöscht, auch was nie committet wurde. Die Karte wartet wieder in ihrer offenen Spalte; ein Plan, der von selbst läuft, startet sie neu."
+
+[studioDiscardKeep]
+en = "Keep it"
+de = "Behalten"
+
+[studioNotInReview]
+en = "Only a card in review can be sent back"
+de = "Zurückgeben lässt sich nur eine Karte im Review"
+
+[studioNotSignedOff]
+en = "Only a card that was signed off can be taken over"
+de = "Übernehmen lässt sich nur eine abgenommene Karte"
+
+[studioTakenWithPlan]
+en = "Signed off: it is taken over with its plan, or already was"
+de = "Abgenommen: Sie wird mit ihrem Plan übernommen oder ist es schon"
+
+[permissionNotWhole]
+en = "Too long to be shown whole here. Read it in the terminal and answer there."
+de = "Zu lang, um hier ganz zu stehen. Lies es im Terminal und antworte dort."
+
+[studioSettled]
+en = "The work is signed off and can no longer be discarded"
+de = "Die Arbeit ist abgenommen und lässt sich nicht mehr verwerfen"
+
+[studioAsksFor]
+en = "{agent} asks for {tool}"
+de = "{agent} möchte {tool} benutzen"
 
 [studioAsksToRun]
 en = "{agent} asks to run"

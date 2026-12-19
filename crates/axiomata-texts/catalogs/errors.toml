@@ -340,6 +340,18 @@ de = "Die Karte gehört zu keinem Plan, der von selbst läuft."
 en = "Only a card the studio gave up integrating can be done again by hand."
 de = "Von Hand neu machen lässt sich nur eine Karte, bei der das Studio das Integrieren aufgegeben hat."
 
+["card.workIsSettled"]
+en = "The work of a card that was signed off cannot be thrown away."
+de = "Die Arbeit einer abgenommenen Karte lässt sich nicht verwerfen."
+
+["session.stillRuns"]
+en = "The session did not end in time. Try again."
+de = "Die Sitzung ist nicht rechtzeitig zu Ende gegangen. Versuch es noch einmal."
+
+["card.workStays"]
+en = "The worktree of {name} could not be removed."
+de = "Der Worktree von {name} ließ sich nicht entfernen."
+
 ["card.couldNotPutBack"]
 en = "The card could not be put back to be done again."
 de = "Die Karte ließ sich nicht zurücklegen, um sie neu zu machen."
