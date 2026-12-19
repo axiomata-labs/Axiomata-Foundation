@@ -1,7 +1,7 @@
 # Projekte: wozu eine Session gehört (`axiomata-projects`)
 
-Stand 2026-12-19, vom Owner in einer Fragerunde entschieden (F1–F6, alle wie empfohlen). Gebaut wird in Sessions,
-die in ihrem eigenen Repository laufen; dieser Plan ist der gemeinsame Ausgangspunkt.
+Stand 2026-12-19, vom Owner in einer Fragerunde entschieden (F1–F6); F5 hat er am selben Tag vereinfacht. Gebaut wird
+in Sessions, die in ihrem eigenen Repository laufen; dieser Plan ist der gemeinsame Ausgangspunkt.
 
 ## Warum
 
@@ -26,10 +26,12 @@ die in ihrem eigenen Repository laufen; dieser Plan ist der gemeinsame Ausgangsp
 - **F4** Proben nur im Scratchpad der Session, mit Wegwerf-Home für jede App (`GLUT_HOME`, `LOHE_HOME`,
   `AXIOMATA_HOME`, sonst `HOME`). F1–F4 stehen seit 2026-12-19 in der globalen `~/.claude/CLAUDE.md`
   („Folders, worktrees and probes“).
-- **F5** Ein Projekt ist ein Repository, nicht ein Ordner. Die Session hält es **beim Anlegen** fest und leitet es
-  danach nie neu ab. Ein Worktree oder eine Kopie gehört zum Repository, aus dem sie kommt; ein Helfer erbt das
-  Projekt dessen, der ihn anlegt (der Aufrufer gibt es mit, statt es aus dem Pfad zu raten). Ein Ordner ohne
-  Repository und ein Temp-Ordner gehören zu keinem Projekt.
+- **F5** (vereinfacht 2026-12-19) **Der Ordner, in dem man einen Agenten startet, ist das Projekt**, mit so vielen
+  Sessions, wie man möchte — auch ohne Git, etwa ein Ordner für eine Recherche. Liegt er in einem Git-Repository, ist
+  es das Repository, samt Unterordnern und Worktrees. Die Session hält es **beim Anlegen** fest und leitet es danach nie
+  neu ab; ein Helfer erbt das Projekt dessen, der ihn anlegt (der Aufrufer gibt es mit, statt es aus dem Pfad zu
+  raten). Das Durcheinander kam nicht aus dieser Regel, sondern aus unserer Entwicklung: Testordner, Klone und
+  Worktrees, überall angelegt. Dagegen helfen F1–F4, in jeder Claude-Session, und kein Code in den Apps.
 - **F6** Der Baustein ist eine neue Kiste `axiomata-projects` in diesem Repository. Glut darf sie neben
   `axiomata-files` und `axiomata-plugin` nutzen.
 
@@ -38,8 +40,8 @@ die in ihrem eigenen Repository laufen; dieser Plan ist der gemeinsame Ausgangsp
 Nur eine Frage: **Zu welchem Projekt gehört dieser Ordner?** Keine Datenbank, keine Ablage von Sessions — die bleibt
 jeder App.
 
-- `project_of(folder) -> Option<Project>`: der Hauptordner des Repositorys und sein Name; `None` ohne Repository und
-  für Temp-Ordner.
+- `project_of(folder, home) -> Option<Project>`: der Hauptordner des Repositorys, sonst der Ordner selbst; `None` nur,
+  wo kein Ordner (mehr) ist. Ein Home-Ordner in git macht nicht alles darunter zu einem Projekt.
 - `Project` ist der Wert, den eine App in ihrer Session speichert (serde), mit einer Fassung, damit eine spätere
   Form alte Werte noch liest.
 - **Liest nur gits Dateien, startet git nie** (Gluts Regel „A project is a git repository“): `.git` als Ordner oder
@@ -52,13 +54,14 @@ jeder App.
 
 1. `axiomata-projects` in Axiomata-Foundation, mit Tests für Hauptordner, Worktree mit und ohne Rückverweis,
    gelöschter Worktree, Kopie ohne `.git`, Temp-Ordner, Unterordner.
-   **Gebaut 2026-12-19.** Dazu entschieden: Ein Worktree ohne Rückverweis gehört zu keinem Projekt (bei Glut stand er
-   für sich selbst), ebenso ein Home-Ordner in git. Ein Submodul ist ein eigenes Projekt, in jedem Worktree dasselbe.
-   Worktrees eines Repositorys ohne `.git` im Hauptordner (bare, Submodul, `--separate-git-dir`) stehen für sich.
-   Kopien mit eigenem `.git` (Gluts Arena-Klone) erkennt die Kiste nicht: Da gibt der Aufrufer das Projekt mit (F5).
+   **Gebaut 2026-12-19**, am selben Tag auf das vereinfachte F5 gebracht (keine Sonderregel für Temp-Ordner mehr).
+   Dazu entschieden: Ein Worktree ohne Rückverweis steht für sich selbst. Ein Submodul ist ein eigenes Projekt, in
+   jedem Worktree dasselbe. Worktrees eines Repositorys ohne `.git` im Hauptordner (bare, Submodul,
+   `--separate-git-dir`) stehen für sich. Kopien mit eigenem `.git` (Gluts Arena-Klone) erkennt die Kiste nicht: Da
+   gibt der Aufrufer das Projekt mit (F5).
 2. Glut nutzt ihn: Projekt beim Anlegen in die Session schreiben, Gluts eigene Ableitung und „Ordner fehlt“/Umziehen
    zurückbauen (Glut-Session).
-3. Alte Sessions einmal zuordnen, nicht löschen: Worktree-Reste zu ihrem Repository, Testordner und Temp-Ordner zu
-   „kein Projekt“ (ausgeblendet). Löschen nur, wenn der Owner es für einen Fall sagt.
+3. Die Altlasten sind unsere, nicht die der Apps: einmal beim Owner aufräumen, nur mit seinem Ja zu jedem Fall; kein
+   Code dafür in Glut.
 4. Lohe nutzt ihn für Worktrees und Kopien (Lohes Projekte stehen schon fest in seiner Datenbank). Hauch und Lirvel,
    wo sie Sessions nach Ordnern führen.

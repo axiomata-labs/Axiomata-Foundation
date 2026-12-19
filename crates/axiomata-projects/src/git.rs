@@ -17,11 +17,13 @@ const MOST_BYTES: u64 = 8 * 1024;
 const MOST_NESTED: usize = 8;
 
 /// A working tree, by what its `.git` says.
-struct Tree {
+pub(crate) struct Tree {
+    /// Its top folder, which holds the `.git`.
+    pub(crate) top: PathBuf,
     /// Its git folder: the `.git` itself, or where the `.git` file points.
     git: PathBuf,
     /// The main folder of the project it belongs to.
-    main: PathBuf,
+    pub(crate) main: PathBuf,
     /// The worktree it is, or lies in as a submodule.
     worktree: Option<Worktree>,
 }
@@ -33,14 +35,15 @@ struct Worktree {
     main: PathBuf,
 }
 
-/// The main folder of the repository `folder` lies in; `None` outside one. `folder` has its links resolved.
-pub(crate) fn main_folder(folder: &Path) -> Option<PathBuf> {
-    tree_of(folder, MOST_NESTED).map(|tree| tree.main)
+/// The working tree `folder` lies in; `None` where no `.git` is around it. `folder` has its links resolved.
+pub(crate) fn tree_around(folder: &Path) -> Option<Tree> {
+    tree_of(folder, MOST_NESTED)
 }
 
-/// The working tree `folder` lies in, looking through `nested` submodules at most.
+/// [`tree_around`], looking through `nested` submodules at most.
 ///
-/// The nearest `.git` decides, as in git: a `.git` folder that is no repository is passed over, a `.git` file is not.
+/// The nearest `.git` decides, as in git. One that is neither a repository nor a file naming one is a stray: passed
+/// over, so that an empty `.git` in a folder does not make everything below that folder one project.
 fn tree_of(folder: &Path, nested: usize) -> Option<Tree> {
     for top in folder.ancestors() {
         let git = top.join(DOT_GIT);
@@ -49,23 +52,40 @@ fn tree_of(folder: &Path, nested: usize) -> Option<Tree> {
         };
         if found.is_dir() && is_repository(&git) {
             // A link to another repository's git folder is followed, as git does: it claims no folder but its own.
-            return Some(Tree {
-                git,
-                main: top.to_path_buf(),
-                worktree: None,
-            });
+            return Some(Tree::alone(top, git));
         }
-        if found.is_file() {
-            return linked_tree(top, nested);
+        if found.is_file()
+            && let Some(named) = named_git(top)
+        {
+            // What the file says counts only as far as it is confirmed: else the tree stands for itself.
+            return Some(linked_tree(top, &named, nested).unwrap_or_else(|| Tree::alone(top, git)));
         }
     }
     None
 }
 
-/// The working tree `top`, whose `.git` is a file: a worktree, a submodule, or one with its git folder elsewhere.
-fn linked_tree(top: &Path, nested: usize) -> Option<Tree> {
+impl Tree {
+    /// The tree `top` that belongs to no other.
+    fn alone(top: &Path, git: PathBuf) -> Self {
+        Self {
+            top: top.to_path_buf(),
+            git,
+            main: top.to_path_buf(),
+            worktree: None,
+        }
+    }
+}
+
+/// The path the `.git` file in `top` names, as it is written there; `None` where it does not have git's form.
+fn named_git(top: &Path) -> Option<String> {
     let text = read_line(top, DOT_GIT)?;
-    let git = resolved(top, text.strip_prefix(GITDIR_PREFIX)?)?;
+    text.strip_prefix(GITDIR_PREFIX).map(str::to_owned)
+}
+
+/// The working tree `top`, whose `.git` is a file naming `named`: a worktree, a submodule, or one with its git folder
+/// elsewhere. `None` where that is no repository, or one that does not know this worktree.
+fn linked_tree(top: &Path, named: &str, nested: usize) -> Option<Tree> {
+    let git = resolved(top, named)?;
     if fs::symlink_metadata(git.join("commondir")).is_ok() {
         let main = main_of_worktree(top, &git)?;
         let worktree = (main != top).then(|| Worktree {
@@ -73,24 +93,22 @@ fn linked_tree(top: &Path, nested: usize) -> Option<Tree> {
             main: main.clone(),
         });
         return Some(Tree {
-            git,
             main,
             worktree,
+            ..Tree::alone(top, git)
         });
     }
     if !is_repository(&git) {
         return None;
     }
-    let worktree = worktree_around(top, &git, nested);
-    let main = worktree.as_ref().map_or_else(
+    let Some(worktree) = worktree_around(top, &git, nested) else {
         // It claims no folder but its own, so nothing has to confirm it.
-        || top.to_path_buf(),
-        |worktree| main_of_submodule(top, worktree),
-    );
+        return Some(Tree::alone(top, git));
+    };
     Some(Tree {
-        git,
-        main,
-        worktree,
+        main: main_of_submodule(top, &worktree),
+        worktree: Some(worktree),
+        ..Tree::alone(top, git)
     })
 }
 
@@ -204,7 +222,7 @@ mod tests {
         }
 
         fn main_of(&self, rel: &str) -> Option<PathBuf> {
-            main_folder(&self.path(rel))
+            tree_around(&self.path(rel)).map(|tree| tree.main)
         }
     }
 
@@ -231,12 +249,12 @@ mod tests {
         scratch.write("forged/.git", "gitdir: record\n");
         scratch.write("forged/record/commondir", "../../main/.git\n");
         scratch.write("forged/record/gitdir", "../.git\n");
-        assert_eq!(scratch.main_of("forged"), None);
+        assert_eq!(scratch.main_of("forged"), Some(scratch.path("forged")));
         // In a `worktrees` folder of its own as well.
         scratch.write("forged/.git", "gitdir: worktrees/record\n");
         scratch.write("forged/worktrees/record/commondir", "../../../main/.git\n");
         scratch.write("forged/worktrees/record/gitdir", "../../.git\n");
-        assert_eq!(scratch.main_of("forged"), None);
+        assert_eq!(scratch.main_of("forged"), Some(scratch.path("forged")));
     }
 
     #[test]
@@ -249,33 +267,11 @@ mod tests {
         assert_eq!(scratch.main_of("tree"), Some(scratch.path("main")));
         fs::create_dir_all(scratch.path("linked")).unwrap();
         symlink(scratch.path("tree/.git"), scratch.path("linked/.git")).unwrap();
+        // It is no file of git's, so it is passed over.
         assert_eq!(scratch.main_of("linked"), None);
         // Nor one to a file inside the same folder, which the reading itself would allow.
         symlink(scratch.path("tree/.git"), scratch.path(".git")).unwrap();
-        assert_eq!(scratch.main_of(""), None);
-    }
-
-    #[test]
-    fn a_git_file_that_names_nothing_is_no_repository() {
-        let scratch = Scratch::new("odd");
-        scratch.worktree();
-        scratch.repository("store");
-        for text in [
-            "",
-            "gitdir:",
-            "gitdir: ",
-            "gitdir: \n",
-            "store",
-            "gitdir: nowhere",
-            "gitdir: ../main",
-            "gitdir: ../store\0",
-            "gitdir: ../store\nmore",
-        ] {
-            scratch.write("odd/.git", text);
-            assert_eq!(scratch.main_of("odd"), None, "{text:.40}");
-        }
-        scratch.write("odd/.git", "gitdir: ../store\r\n");
-        assert_eq!(scratch.main_of("odd"), Some(scratch.path("odd")));
+        assert_eq!(scratch.main_of(""), Some(scratch.0.clone()));
     }
 
     #[test]
@@ -289,7 +285,7 @@ mod tests {
             let made = std::process::Command::new("mkfifo").arg(fifo).status();
             assert!(made.unwrap().success());
         }
-        assert_eq!(scratch.main_of("tree"), None);
+        assert_eq!(scratch.main_of("tree"), Some(scratch.path("tree")));
         assert_eq!(scratch.main_of("plain"), None);
     }
 
@@ -325,61 +321,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_gitdir_line_names_no_repository_even_where_the_folder_is_one() {
-        let scratch = Scratch::new("empty-gitdir");
-        scratch.repository("odd");
-        scratch.write("odd/.git", "gitdir: \n");
-        assert_eq!(scratch.main_of("odd"), None);
-    }
-
-    #[test]
-    fn a_git_file_longer_than_its_limit_is_no_repository() {
-        let scratch = Scratch::new("long");
-        scratch.repository("store");
-        let line = "gitdir: ../store";
-        let limit = usize::try_from(MOST_BYTES).unwrap();
-        // Trailing line ends are trimmed after the read, so only the size decides these two.
-        scratch.write(
-            "at/.git",
-            &format!("{line}{}", "\n".repeat(limit - line.len())),
-        );
-        assert_eq!(scratch.main_of("at"), Some(scratch.path("at")));
-        scratch.write(
-            "over/.git",
-            &format!("{line}{}", "\n".repeat(limit - line.len() + 1)),
-        );
-        assert_eq!(scratch.main_of("over"), None);
-    }
-
-    #[test]
-    fn a_link_in_place_of_a_git_file_inside_a_repository_is_no_project() {
+    fn a_link_in_place_of_a_git_file_inside_a_repository_is_passed_over() {
         let scratch = Scratch::new("link-inside");
         scratch.worktree();
         fs::create_dir_all(scratch.path("main/linked")).unwrap();
         symlink(scratch.path("tree/.git"), scratch.path("main/linked/.git")).unwrap();
-        assert_eq!(scratch.main_of("main/linked"), None);
-    }
-
-    #[test]
-    fn a_git_file_reached_by_a_link_out_of_its_folder_borrows_no_project() {
-        let scratch = Scratch::new("link-out");
-        scratch.repository("store");
-        scratch.write("elsewhere/gitfile", "gitdir: ../store\n");
-        fs::create_dir_all(scratch.path("tree")).unwrap();
-        symlink(scratch.path("elsewhere/gitfile"), scratch.path("tree/.git")).unwrap();
-        assert_eq!(scratch.main_of("tree"), None);
-    }
-
-    #[test]
-    fn a_worktree_record_in_a_folder_that_is_no_repository_belongs_to_none() {
-        let scratch = Scratch::new("no-common");
-        scratch.write("common/worktrees/tree/HEAD", "ref: refs/heads/tree\n");
-        scratch.write("common/worktrees/tree/commondir", "../..\n");
-        let back = format!("{}\n", scratch.path("tree/.git").display());
-        scratch.write("common/worktrees/tree/gitdir", &back);
-        let record = scratch.path("common/worktrees/tree");
-        scratch.write("tree/.git", &format!("gitdir: {}\n", record.display()));
-        assert_eq!(scratch.main_of("tree"), None);
+        assert_eq!(scratch.main_of("main/linked"), Some(scratch.path("main")));
     }
 
     #[test]
@@ -422,5 +369,69 @@ mod tests {
                 "{depth}"
             );
         }
+    }
+
+    #[test]
+    fn a_git_file_that_names_no_repository_leaves_the_tree_to_itself() {
+        let scratch = Scratch::new("odd");
+        scratch.worktree();
+        for text in [
+            "gitdir: \n",
+            "gitdir: nowhere",
+            "gitdir: ..",
+            "gitdir: ../.git/worktrees/tree",
+        ] {
+            scratch.write("main/odd/.git", text);
+            assert_eq!(
+                scratch.main_of("main/odd"),
+                Some(scratch.path("main/odd")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_named_git_without_gits_form_is_passed_over() {
+        let scratch = Scratch::new("stray");
+        scratch.repository("main/.git");
+        fs::create_dir_all(scratch.path("plain/research")).unwrap();
+        for text in ["", "gitdir:", "notes", "gitdir: ../.git\0"] {
+            scratch.write("main/inner/.git", text);
+            assert_eq!(
+                scratch.main_of("main/inner"),
+                Some(scratch.path("main")),
+                "{text}"
+            );
+            // In a folder of plain folders it does not make them one project.
+            scratch.write("plain/.git", text);
+            assert_eq!(scratch.main_of("plain/research"), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_git_file_longer_than_its_limit_is_not_read() {
+        let scratch = Scratch::new("long");
+        scratch.worktree();
+        let line = "gitdir: ../main/.git/worktrees/tree";
+        let limit = usize::try_from(MOST_BYTES).unwrap();
+        // Line ends are trimmed after the read, so only the size decides these two.
+        let padded = |length: usize| {
+            format!(
+                "{line}{}",
+                "\r\n".repeat(length)[..length - line.len()].to_owned()
+            )
+        };
+        scratch.write("tree/.git", &padded(limit));
+        assert_eq!(scratch.main_of("tree"), Some(scratch.path("main")));
+        scratch.write("tree/.git", &padded(limit + 1));
+        assert_eq!(scratch.main_of("tree"), None);
+    }
+
+    #[test]
+    fn a_worktree_record_in_a_folder_that_is_no_repository_confirms_nothing() {
+        let scratch = Scratch::new("no-common");
+        scratch.worktree();
+        fs::remove_dir_all(scratch.path("main/.git/objects")).unwrap();
+        assert_eq!(scratch.main_of("tree"), Some(scratch.path("tree")));
     }
 }

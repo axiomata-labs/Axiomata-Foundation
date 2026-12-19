@@ -19,7 +19,7 @@ The crates the Axiomata apps share, [Glut](https://github.com/axiomata-labs/glut
   owner's own signed apps, CBOR messages with calls, states by revision and numbered streams.
 - **`axiomata-terminal`** — a terminal emulator without a window: the screen model, the input encoding, the wire
   form of a frame, and running sessions in PTYs.
-- **`axiomata-projects`** — which project a folder belongs to: the main folder of its git repository, worktrees
-  included, found without starting git, as a value an app keeps with a session.
+- **`axiomata-projects`** — which project a session belongs to: the folder it is started in or the git repository
+  around it, worktrees included, found without starting git, as a value an app keeps.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

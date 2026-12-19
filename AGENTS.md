@@ -34,12 +34,11 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   webview's rule), the wire form of a frame and of the input (`wire`), and — feature `pty` (default) — running
   sessions without any app (`session`: reader, ticker, input and answer threads; a sink hears every frame and each
   session's one `Exited`). Lohe's service runs its terminals on it; its views use it without `pty`.
-- `crates/axiomata-projects` — which project a folder belongs to (`docs/plans/projects.md`): `project_of(folder)` gives
-  the main folder of its git repository, found through git's files (their contents read through `axiomata-files`); git
-  is never started. A worktree counts only where the repository's own record points back at it; temp folders, a home
-  folder kept in git and folders without a repository belong to none. `Project` is the versioned value an app keeps
-  with a session when it makes it, and never derives again; `Places` is the same question with the home and temp
-  folders given (tests, an app told its home). Its tests run `git`. Glut first.
+- `crates/axiomata-projects` — which project a session belongs to (`docs/plans/projects.md`): the folder it is started
+  in or, where that lies in a git repository, the repository with its subfolders and worktrees. `project_of(folder,
+  home)` finds it through git's files (their contents read through `axiomata-files`); git is never started. A worktree
+  counts only where the repository's own record points back at it. `Project` is the versioned value an app keeps with a
+  session when it makes it, and never derives again. Its tests run `git`. Glut first.
 
 The apps build these crates from this folder (path dependencies): a change here takes effect in each app at its next
 build — run their gates too when a public item changes. **Security code lives here once**: never copy a part of it into

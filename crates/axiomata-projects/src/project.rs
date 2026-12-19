@@ -1,25 +1,56 @@
-//! The value an app keeps with a session.
+//! The question, and the value an app keeps with a session.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::git;
+
 /// The stored form this crate writes. It rises only when an older reader would misread the new form; a form that
 /// changes keeps its old reading in [`Project`]'s `TryFrom`.
 const VERSION: u32 = 1;
 
-/// A project: a git repository, named by its main folder.
+/// The project of a session started in `folder`: the folder itself or, where it lies in a git repository, the
+/// repository, by its main folder — the same one for its subfolders and its worktrees.
+///
+/// `None` only where `folder` is no folder (any more), or its path is no text.
+///
+/// `home` is the owner's home folder: a repository that is the home folder or holds it does not make everything below
+/// it one project, so a folder there stands for itself, and so does a worktree of such a repository.
+///
+/// A worktree counts as one only where its repository knows it; copied, moved by hand or pruned, it stands for itself.
+/// So does a worktree of a repository whose git folder is not the `.git` in its main folder: a bare one, a submodule,
+/// or one made with `--separate-git-dir`. A submodule is a project of its own, the same one in every worktree of the
+/// repository around it; where the main folder does not have it checked out, it belongs to that repository.
+///
+/// What cannot be read counts as not there: for a worktree whose repository lies on a volume that is not mounted, the
+/// answer is the worktree. The disk is asked on every call; an app that lists many folders keeps the answers.
+#[must_use]
+pub fn project_of(folder: &Path, home: &Path) -> Option<Project> {
+    let folder = folder
+        .canonicalize()
+        .ok()
+        .filter(|folder| folder.is_dir())?;
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let found = git::tree_around(&folder).and_then(|tree| {
+        [tree.main, tree.top]
+            .into_iter()
+            .find(|found| !home.starts_with(found))
+    });
+    Project::at(found.unwrap_or(folder))
+}
+
+/// A project: a folder sessions are started in, or the git repository it lies in, by its main folder.
 ///
 /// Two sessions belong together when their projects are equal; the [`name`](Self::name) is for showing only. The
-/// folder is where the repository was when the project was asked for: it may be gone by now, and a project read from a
-/// file is what that file says, not proof that a repository is there.
+/// folder is where the project was when it was asked for: it may be gone by now, and a project read from a file is what
+/// that file says, not proof that anything is there.
 ///
 /// # Stored
 ///
 /// `{"version":1,"folder":"/…/Glut"}`. Reading fails for a version this build does not know and for a folder
 /// [`Project::at`] does not take — and with it, unless the app sees to it, the reading of the whole session around it:
-/// an app that must open a session a newer build wrote reads this field on its own. `null` says "belongs to no
-/// project"; an app with sessions from before it kept projects tells that from a field that is missing.
+/// an app that must open a session a newer build wrote reads this field on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Stored", into = "Stored")]
 pub struct Project {
@@ -29,7 +60,7 @@ pub struct Project {
 
 impl Project {
     /// The project whose main folder the app already knows, from a database or an older session of its own. The disk is
-    /// not asked; for a folder a session starts in, that is [`project_of`](crate::project_of).
+    /// not asked; for a folder a session starts in, that is [`project_of`].
     ///
     /// `None` for a path that names no one place for good: one that is relative, has a `..` in it, or is no text.
     #[must_use]
@@ -42,7 +73,7 @@ impl Project {
         (plain && text).then_some(Self { folder })
     }
 
-    /// The repository's main folder, its links resolved: the one its worktrees were made from.
+    /// The project's main folder, its links resolved; a repository's is the one its worktrees were made from.
     #[must_use]
     pub fn folder(&self) -> &Path {
         &self.folder

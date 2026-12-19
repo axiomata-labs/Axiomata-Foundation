@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axiomata_projects::{Places, Project, project_of};
+use axiomata_projects::{Project, project_of};
 
 /// A folder of the test's own in the temp folder, gone with it.
 struct Scratch(PathBuf);
@@ -39,15 +39,14 @@ impl Scratch {
         folder
     }
 
-    /// The places without the real temp folders, where these repositories lie.
-    fn places(&self) -> Places {
-        Places::new(Some(&self.0.join("home")), &[self.0.join("temp")])
+    /// The project of a session started in `folder`, for an owner whose home is `home` below.
+    fn project_of(&self, folder: &Path) -> Option<Project> {
+        project_of(folder, &self.0.join("home"))
     }
 
     /// The main folder of `folder`'s project.
     fn main_of(&self, folder: &Path) -> Option<PathBuf> {
-        self.places()
-            .project_of(folder)
+        self.project_of(folder)
             .map(|project| project.folder().to_path_buf())
     }
 }
@@ -89,10 +88,10 @@ fn a_repositorys_main_folder_and_its_subfolders_are_one_project() {
     let scratch = Scratch::new();
     let main = scratch.repository("dev/Glut");
     let inner = scratch.folder("dev/Glut/crates/glut/src");
-    let project = scratch.places().project_of(&main).unwrap();
+    let project = scratch.project_of(&main).unwrap();
     assert_eq!(project.folder(), main);
     assert_eq!(project.name(), "Glut");
-    assert_eq!(scratch.places().project_of(&inner), Some(project));
+    assert_eq!(scratch.project_of(&inner), Some(project));
     // Through a link from elsewhere it is the same one.
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&inner, &link).unwrap();
@@ -133,7 +132,7 @@ fn a_worktree_belongs_to_the_repository_it_was_made_from() {
 }
 
 #[test]
-fn a_worktree_its_repository_does_not_know_belongs_to_none() {
+fn a_worktree_its_repository_does_not_know_stands_for_itself() {
     let scratch = Scratch::new();
     let main = scratch.repository("dev/Glut");
     let tree = scratch.0.join("worktrees/feature");
@@ -141,15 +140,19 @@ fn a_worktree_its_repository_does_not_know_belongs_to_none() {
     // Another folder with the same `.git` file: a copy of the worktree, or one that only claims to be it.
     let copy = scratch.folder("worktrees/copy");
     fs::copy(tree.join(".git"), copy.join(".git")).unwrap();
-    assert_eq!(scratch.main_of(&copy), None);
+    assert_eq!(scratch.main_of(&copy), Some(copy.clone()));
+    assert_eq!(
+        scratch.main_of(&scratch.folder("worktrees/copy/src")),
+        Some(copy)
+    );
     assert_eq!(scratch.main_of(&tree), Some(main.clone()));
     // Inside a repository it is not that one's either: git does not look further up past a `.git` file.
     let within = scratch.folder("dev/Glut/copy");
     fs::copy(tree.join(".git"), within.join(".git")).unwrap();
-    assert_eq!(scratch.main_of(&within), None);
+    assert_eq!(scratch.main_of(&within), Some(within));
     // The record gone, as after `git worktree prune`: the folder still stands, the repository forgot it.
     fs::remove_dir_all(main.join(".git/worktrees/feature")).unwrap();
-    assert_eq!(scratch.main_of(&tree), None);
+    assert_eq!(scratch.main_of(&tree), Some(tree));
 }
 
 #[test]
@@ -158,11 +161,11 @@ fn a_deleted_worktree_is_no_folder_and_the_kept_project_stays() {
     let main = scratch.repository("dev/Glut");
     let tree = scratch.0.join("worktrees/feature");
     git(&main, &["worktree", "add", "--quiet", text(&tree)]);
-    let kept = serde_json::to_string(&scratch.places().project_of(&tree)).unwrap();
+    let kept = serde_json::to_string(&scratch.project_of(&tree)).unwrap();
     git(&main, &["worktree", "remove", text(&tree)]);
     assert_eq!(scratch.main_of(&tree), None);
     let kept: Option<Project> = serde_json::from_str(&kept).unwrap();
-    assert_eq!(kept, scratch.places().project_of(&main));
+    assert_eq!(kept, scratch.project_of(&main));
     // Deleted inside the repository, it is not guessed from the folders above either.
     let inside = main.join("trees/x");
     git(&main, &["worktree", "add", "--quiet", text(&inside)]);
@@ -171,61 +174,69 @@ fn a_deleted_worktree_is_no_folder_and_the_kept_project_stays() {
 }
 
 #[test]
-fn a_worktree_whose_repository_is_gone_belongs_to_none() {
+fn a_worktree_whose_repository_is_gone_stands_for_itself() {
     let scratch = Scratch::new();
     let main = scratch.repository("dev/Glut");
     let tree = scratch.0.join("worktrees/feature");
     git(&main, &["worktree", "add", "--quiet", text(&tree)]);
     fs::remove_dir_all(&main).unwrap();
-    assert_eq!(scratch.main_of(&tree), None);
+    assert_eq!(scratch.main_of(&tree), Some(tree));
 }
 
 #[test]
-fn a_copy_without_git_and_a_plain_folder_belong_to_none() {
+fn a_folder_without_git_is_its_own_project() {
     let scratch = Scratch::new();
+    let research = scratch.folder("home/Documents/research");
+    let project = scratch.project_of(&research).unwrap();
+    assert_eq!(project.folder(), research);
+    assert_eq!(project.name(), "research");
+    // Every session started there has the same one; a folder inside it is a project of its own.
+    assert_eq!(scratch.project_of(&research), Some(project));
+    let inner = scratch.folder("home/Documents/research/sources");
+    assert_eq!(scratch.main_of(&inner), Some(inner));
+    // So is a repository's copy without its `.git`, and the folder repositories lie in.
     let main = scratch.repository("dev/Glut");
     fs::write(main.join("Cargo.toml"), "").unwrap();
     let copy = scratch.folder("copies/Glut");
     fs::copy(main.join("Cargo.toml"), copy.join("Cargo.toml")).unwrap();
-    assert_eq!(scratch.main_of(&copy), None);
-    assert_eq!(scratch.main_of(&scratch.0.join("dev")), None);
-    assert_eq!(scratch.main_of(&main.join("Cargo.toml")), None, "a file");
+    assert_eq!(scratch.main_of(&copy), Some(copy));
+    let dev = scratch.0.join("dev");
+    assert_eq!(scratch.main_of(&dev), Some(dev));
+}
+
+#[test]
+fn what_is_no_folder_has_no_project() {
+    let scratch = Scratch::new();
+    let main = scratch.repository("dev/Glut");
+    fs::write(main.join("Cargo.toml"), "").unwrap();
+    assert_eq!(scratch.main_of(&main.join("Cargo.toml")), None);
     assert_eq!(scratch.main_of(&scratch.0.join("nowhere")), None);
 }
 
 #[test]
-fn a_temp_folder_belongs_to_none() {
-    let scratch = Scratch::new();
-    let probe = scratch.repository("temp/probe");
-    assert_eq!(scratch.main_of(&probe), None);
-    // A worktree in a temp folder of a repository that is none, and the other way round.
-    let main = scratch.repository("dev/Glut");
-    let tree = scratch.0.join("temp/tree");
-    git(&main, &["worktree", "add", "--quiet", text(&tree)]);
-    assert_eq!(scratch.main_of(&tree), None);
-    let outside = scratch.0.join("outside");
-    git(&probe, &["worktree", "add", "--quiet", text(&outside)]);
-    assert_eq!(scratch.main_of(&outside), None);
-    // A folder that only begins with the same letters is no temp folder.
-    let near = scratch.repository("temporary");
-    assert_eq!(scratch.main_of(&near), Some(near));
-    // On this machine, the folder all of this lies in is one.
-    assert_eq!(project_of(&main), None);
-    assert!(Places::new(None, &[]).project_of(&main).is_some());
-}
-
-#[test]
-fn a_home_folder_kept_in_git_is_no_project() {
+fn a_home_folder_kept_in_git_is_not_one_project_with_all_below_it() {
     let scratch = Scratch::new();
     let home = scratch.repository("home");
     let plain = scratch.folder("home/Documents/notes");
     let project = scratch.repository("home/dev/Glut");
-    assert_eq!(scratch.main_of(&home), None);
-    assert_eq!(scratch.main_of(&plain), None);
+    assert_eq!(scratch.main_of(&home), Some(home.clone()));
+    assert_eq!(scratch.main_of(&plain), Some(plain.clone()));
     assert_eq!(scratch.main_of(&project), Some(project));
-    // Nor a repository above the home folder.
+    // A home folder given through a link is the same one.
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    let found = project_of(&plain, &link).unwrap();
+    assert_eq!(found.folder(), plain);
+    // A worktree of it is one project all the same, with its subfolders.
+    let tree = scratch.0.join("worktrees/dotfiles");
+    git(&home, &["worktree", "add", "--quiet", text(&tree)]);
+    let inner = scratch.folder("worktrees/dotfiles/src");
+    assert_eq!(scratch.main_of(&tree), Some(tree.clone()));
+    assert_eq!(scratch.main_of(&inner), Some(tree));
+    // Nor is a repository above the home folder.
     git(&scratch.0, &["init", "--quiet"]);
-    assert_eq!(scratch.main_of(&scratch.folder("elsewhere")), None);
+    let elsewhere = scratch.folder("elsewhere");
+    assert_eq!(scratch.main_of(&elsewhere), Some(elsewhere));
 }
 
 #[test]

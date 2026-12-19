@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Which project a folder belongs to: the main folder of its git repository, found through git's files alone, in the form an app keeps with a session. No database and no list of sessions: those stay with the app."
+description = "Which project a session belongs to: the folder it is started in or, where that lies in a git repository, the repository's main folder, found through git's files alone, in the form an app keeps. No database and no list of sessions: those stay with the app."
 
 [dependencies]
 # Git's small files are read through its guard: bounded, regular files only, no link out of the folder.
