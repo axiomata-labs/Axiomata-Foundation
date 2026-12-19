@@ -71,8 +71,8 @@ en = { one = "An agent is still working", other = "{n} agents are still working"
 de = { one = "Ein Agent arbeitet noch", other = "{n} Agenten arbeiten noch" }
 
 [quitDetail]
-en = "In the background they go on, and Lohe stays in the menu bar. Ending everything stops them; at the next start Lohe offers to resume them."
-de = "Im Hintergrund arbeiten sie weiter, und Lohe bleibt in der Menüleiste. Alles beenden hält sie an; beim nächsten Start bietet Lohe an, sie fortzusetzen."
+en = "In the background they go on, and Lohe stays in the menu bar. Ending everything stops them; at the next start the sessions on cards go on by themselves, the others Lohe offers to resume."
+de = "Im Hintergrund arbeiten sie weiter, und Lohe bleibt in der Menüleiste. Alles beenden hält sie an; beim nächsten Start laufen die Sitzungen an Karten von selbst weiter, die anderen bietet Lohe zum Fortsetzen an."
 
 [quitBackground]
 en = "Keep running in the background"
@@ -1861,8 +1861,20 @@ en = "This session rests. Its work, its card and its conversation stay; Resume g
 de = "Diese Sitzung ruht. Ihre Arbeit, ihre Karte und ihr Gespräch bleiben; Fortsetzen macht damit weiter."
 
 [studioEndedLead]
-en = "This session has ended. Its work is still there."
-de = "Diese Sitzung ist beendet. Ihre Arbeit ist noch da."
+en = "This session has ended. Its work is still there; Start goes on with it."
+de = "Diese Sitzung ist beendet. Ihre Arbeit ist noch da; Starten macht damit weiter."
+
+[studioHaltedLimit]
+en = "This session used up its limit, so it did not go on by itself. Its work is still there."
+de = "Diese Sitzung hat ihre Grenze erreicht und lief deshalb nicht von selbst weiter. Ihre Arbeit ist noch da."
+
+[studioHaltedFailed]
+en = "This session could not start: {why}"
+de = "Diese Sitzung konnte nicht starten: {why}"
+
+[engineOwnCommand]
+en = "own command"
+de = "eigener Befehl"
 
 [studioStartAgain]
 en = "Start"
@@ -1923,6 +1935,10 @@ de = "Abgenommen: Sie wird mit ihrem Plan übernommen oder ist es schon"
 [permissionNotWhole]
 en = "Too long to be shown whole here. Read it in the terminal and answer there."
 de = "Zu lang, um hier ganz zu stehen. Lies es im Terminal und antworte dort."
+
+[studioPathNotFound]
+en = "Not found from here: {path}"
+de = "Von hier aus nicht zu finden: {path}"
 
 [studioSettled]
 en = "The work is signed off and can no longer be discarded"
