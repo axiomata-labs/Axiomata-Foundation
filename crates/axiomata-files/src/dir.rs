@@ -373,6 +373,10 @@ pub fn rename_entry(root: &Root, from: &str, to: &str) -> Result<(), FilesError>
 /// Errors:
 ///     as [`list_dir`].
 pub fn count_tree(root: &Root, rel: &str) -> Result<usize, FilesError> {
+    // A single picked file's root is its parent folder: walking it would count what was never granted.
+    if root.only_file().is_some() {
+        return Err(refused(rel, "a single picked file has no folders"));
+    }
     let walked = walk_to(root, rel)?;
     let mut count = 0;
     count_in(&walked.dir, rel, &walked.path, 0, &mut count)?;
@@ -658,6 +662,14 @@ mod tests {
         assert!(list_dir(&root, "sub").is_err());
         assert!(make_dir(&root, "sub").is_err());
         assert!(rename_entry(&root, "one.md", "two.md").is_err());
+        fs::create_dir(dir.join("sibling")).unwrap();
+        fs::write(dir.join("sibling/other.md"), "y").unwrap();
+        for rel in ["", "sibling"] {
+            assert!(
+                matches!(count_tree(&root, rel), Err(FilesError::Refused { .. })),
+                "{rel:?}: nothing beside the picked file is counted"
+            );
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
