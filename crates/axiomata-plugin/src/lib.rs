@@ -545,6 +545,14 @@ impl Plugins {
         self.change(id, |state| state.checked = Some(now()))?;
         let (manifest_bytes, component) = state.source.fetch_manifest()?;
         let manifest = Manifest::read(&manifest_bytes, &self.app)?;
+        // A source's newest release must be the same plugin: another id would come in as a new plugin, and one that
+        // asks for nothing would install itself where updates of `id` are allowed to.
+        if manifest.id != id {
+            return Err(Error::Conflict(format!(
+                "the newest release of {id} is another plugin, {}",
+                manifest.id
+            )));
+        }
         let version = &manifest.version;
         let newer =
             version > &state.current && state.held_back.as_ref().is_none_or(|held| version > held);
