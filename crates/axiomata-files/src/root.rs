@@ -38,9 +38,10 @@ pub enum LinkPolicy {
 pub trait RootResolver {
     /// The root named `id`.
     ///
-    /// Errors:
-    ///     [`FilesError::UnknownRoot`] for an id that names nothing, or
-    ///     whatever building the [`Root`] failed with.
+    /// # Errors
+    ///
+    /// [`FilesError::UnknownRoot`] for an id that names nothing, or
+    /// whatever building the [`Root`] failed with.
     fn root(&self, id: &str) -> Result<Root, FilesError>;
 }
 
@@ -70,9 +71,10 @@ impl Root {
     /// A directory root. `path` is canonicalised here, once; it must be an
     /// existing directory and not the file-system root.
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] if `path` cannot be canonicalised,
-    ///     [`FilesError::Refused`] if it is not a directory or is `/`.
+    /// # Errors
+    ///
+    /// [`FilesError::Io`] if `path` cannot be canonicalised,
+    /// [`FilesError::Refused`] if it is not a directory or is `/`.
     pub fn dir(path: &Path, policy: LinkPolicy) -> Result<Self, FilesError> {
         let dir = path.canonicalize().map_err(io(path))?;
         if !dir.is_dir() {
@@ -94,9 +96,10 @@ impl Root {
     /// canonicalised here, so it is no symlink, and it may well be a hard
     /// link the owner chose deliberately.
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] if `path` cannot be canonicalised,
-    ///     [`FilesError::Refused`] if it is not a regular file.
+    /// # Errors
+    ///
+    /// [`FilesError::Io`] if `path` cannot be canonicalised,
+    /// [`FilesError::Refused`] if it is not a regular file.
     pub fn single_file(path: &Path) -> Result<Self, FilesError> {
         let file = path.canonicalize().map_err(io(path))?;
         if !file.is_file() {
@@ -112,7 +115,9 @@ impl Root {
         })
     }
 
-    /// The canonical directory of this root.
+    /// The canonical directory of this root. For a single picked file
+    /// ([`Root::single_file`]) it is that file's parent folder, which was never
+    /// granted: never walk it or read beside the file — see [`Root::only_file`].
     pub fn path(&self) -> &Path {
         &self.dir
     }
@@ -132,9 +137,10 @@ impl Root {
     /// The file need not exist, but its parent directory must. An existing
     /// allowed symlink resolves to its canonical target.
     ///
-    /// Errors:
-    ///     [`FilesError::Refused`] for any guard failure (see the module docs),
-    ///     [`FilesError::Io`] if the parent directory is missing or unreadable.
+    /// # Errors
+    ///
+    /// [`FilesError::Refused`] for any guard failure (see the module docs),
+    /// [`FilesError::Io`] if the parent directory is missing or unreadable.
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, FilesError> {
         self.resolve_entry(rel).map(|r| r.target)
     }

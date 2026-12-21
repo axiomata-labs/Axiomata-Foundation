@@ -1,7 +1,7 @@
 //! Directories inside a root, for the file app's tree (ED4, W6, W13): listing one folder, making a folder,
 //! renaming an entry, and counting or removing a whole folder.
 //!
-//! The same discipline as [`crate::pinned`]: nothing is looked up by name
+//! The same discipline as the file service's own reads and writes: nothing is looked up by name
 //! twice. A folder is reached by walking from the root's directory one
 //! component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`, so a
 //! component that is (or turns into) a symlink fails the walk instead of
@@ -9,7 +9,7 @@
 //! descriptor held. Consequences worth knowing:
 //!
 //! * a symlinked folder is listed as a link and cannot be opened as a folder
-//!   here, even under [`LinkPolicy::Contained`] — the tree shows it, the file
+//!   here, even under [`LinkPolicy::Contained`](crate::LinkPolicy::Contained) — the tree shows it, the file
 //!   service reads a file through it as before;
 //! * a name that is not UTF-8 cannot be named back by the webview, so it is
 //!   left out of a listing;
@@ -46,8 +46,11 @@ const MAX_GITIGNORE_BYTES: u64 = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryKind {
+    /// A regular file.
     File,
+    /// A folder.
     Dir,
+    /// A symbolic link, whatever it points to.
     Link,
     /// A FIFO, a socket, a device — shown, never opened.
     Other,
@@ -56,7 +59,9 @@ pub enum EntryKind {
 /// One entry of a listed folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DirEntry {
+    /// The entry's name in its folder; always UTF-8, as other names are left out.
     pub name: String,
+    /// What the entry is, the link itself rather than its target.
     pub kind: EntryKind,
     /// Bytes, for a regular file.
     pub size: Option<u64>,
@@ -67,6 +72,7 @@ pub struct DirEntry {
 /// A listed folder: folders first, then files, each by name ignoring case.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Listing {
+    /// The entries, in the order above.
     pub entries: Vec<DirEntry>,
     /// More than [`MAX_LISTING`] entries: the rest is left out.
     pub truncated: bool,
@@ -163,9 +169,11 @@ fn kind_of(dir: &impl AsFd, name: &OsStr, d_type: FileType) -> (EntryKind, Optio
 /// Lists the folder `rel` of `root` (`""` for the root itself). A root that
 /// gives out a single file lists just that file.
 ///
-/// Errors:
-///     [`FilesError::Refused`] for a path the guard refuses or a symlinked
-///     folder on the way, [`FilesError::NotFound`] if it does not exist.
+/// # Errors
+///
+/// [`FilesError::Refused`] for a path the guard refuses (`..`, a rooted path, any path but `""` in a single-file
+/// root) or a symlink or file on the way; [`FilesError::NotFound`] if the folder does not exist;
+/// [`FilesError::Io`] if a folder cannot be opened or read otherwise.
 pub fn list_dir(root: &Root, rel: &str) -> Result<Listing, FilesError> {
     if let Some(only) = root.only_file() {
         if !rel.trim().is_empty() {
@@ -257,9 +265,11 @@ fn entry_of<'a>(
 
 /// Makes the folder `rel`; its parent must exist.
 ///
-/// Errors:
-///     [`FilesError::Refused`] if the guard refuses the path or something is
-///     already there.
+/// # Errors
+///
+/// [`FilesError::Refused`] if the guard refuses the path (`..`, a rooted path, the root itself, version-control
+/// data, a single-file root, a symlink or file on the way) or something is already there;
+/// [`FilesError::NotFound`] if the parent does not exist; [`FilesError::Io`] if making the folder fails otherwise.
 pub fn make_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
     let full = root.path().join(rel);
     let pinned = entry_of(root, rel, &full)?;
@@ -276,9 +286,11 @@ pub fn make_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
 /// already there is fine — this is for a write into a new place (a note saved as `Area/New/note.md`), where the tree's
 /// "New folder" uses [`make_dir`] and wants to hear that the folder exists.
 ///
-/// Errors:
-///     [`FilesError::Refused`] if the guard refuses a level (`..`, a rooted path, version-control data, a single
-///     picked file's root) or something other than a folder stands at one; an I/O error of the walk otherwise.
+/// # Errors
+///
+/// [`FilesError::Refused`] if the guard refuses a level (`..`, a rooted path, version-control data, a single
+/// picked file's root) or something other than a folder stands at one; [`FilesError::NotFound`] if a level made
+/// here is removed before the next is made; [`FilesError::Io`] if a level cannot be read or made otherwise.
 pub fn make_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
     let names = normal_components(rel)?;
     let mut level = String::new();
@@ -316,8 +328,9 @@ pub fn make_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
 /// Makes every missing folder above the file `rel` ([`make_dirs`] of its parent); a file directly in the root needs
 /// none.
 ///
-/// Errors:
-///     as [`make_dirs`].
+/// # Errors
+///
+/// As [`make_dirs`].
 pub fn make_parent_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
     // Refuse `..` and rooted paths before anything else, also when the parent is empty.
     validate_components(Path::new(rel))?;
@@ -340,9 +353,11 @@ pub fn make_parent_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
 /// Renames (or moves, inside the same root) the entry `from` to `to`. Never
 /// overwrites: an existing `to` refuses the rename.
 ///
-/// Errors:
-///     [`FilesError::Refused`] if either path is refused or `to` exists,
-///     [`FilesError::NotFound`] if `from` does not exist.
+/// # Errors
+///
+/// [`FilesError::Refused`] if either path is refused (as for [`make_dir`]), `to` lies inside the folder `from`, or
+/// something is already at `to`; [`FilesError::NotFound`] if `from` or the folder `to` goes into does not exist;
+/// [`FilesError::Io`] if the rename fails otherwise.
 pub fn rename_entry(root: &Root, from: &str, to: &str) -> Result<(), FilesError> {
     // A folder into itself: the kernel refuses it (EINVAL) whatever the spelling; this only says what it
     // means, comparing path components so `./src/x` or `src//x` are recognised too (ED5.9).
@@ -370,8 +385,11 @@ pub fn rename_entry(root: &Root, from: &str, to: &str) -> Result<(), FilesError>
 /// How many entries (files, links, folders) lie under the folder `rel`, for
 /// the question before [`delete_tree`] (W13). Stops at [`MAX_COUNT`].
 ///
-/// Errors:
-///     as [`list_dir`].
+/// # Errors
+///
+/// [`FilesError::Refused`] for a single picked file's root, `..`, a rooted path, a symlink or file on the way, or
+/// folders nested deeper than 256 levels; [`FilesError::NotFound`] if the folder does not exist; [`FilesError::Io`] if
+/// a folder cannot be opened or read otherwise.
 pub fn count_tree(root: &Root, rel: &str) -> Result<usize, FilesError> {
     // A single picked file's root is its parent folder: walking it would count what was never granted.
     if root.only_file().is_some() {
@@ -421,9 +439,12 @@ fn count_in(
 /// first, naming [`count_tree`]'s number). Links are removed, never followed.
 /// A plain file is removed too. Never the root itself.
 ///
-/// Errors:
-///     [`FilesError::Refused`] for the root, a refused path, or nesting
-///     deeper than the limit; [`FilesError::NotFound`] if it does not exist.
+/// # Errors
+///
+/// [`FilesError::Refused`] for the root, a refused path (as for [`make_dir`]), folders nested deeper than 256
+/// levels, or a folder that gains an entry while it is emptied; [`FilesError::NotFound`] if it does not exist;
+/// [`FilesError::Io`] if an entry cannot be read or removed otherwise. What was removed before a failure stays
+/// removed.
 pub fn delete_tree(root: &Root, rel: &str) -> Result<(), FilesError> {
     let full = root.path().join(rel);
     let pinned = entry_of(root, rel, &full)?;

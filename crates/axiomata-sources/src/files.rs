@@ -28,11 +28,13 @@ const MAX_QUERY_CHARS: usize = 200;
 /// A file found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
+    /// Where it lies, as Spotlight named it.
     pub path: PathBuf,
     /// Last changed, in seconds since 1970.
     pub modified: Option<u64>,
 }
 
+/// What went wrong with a search or a read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
     /// The fence closes it, or it is not there: the two are not told apart, so a closed place is not seen.
@@ -45,6 +47,7 @@ pub enum FileError {
     TimedOut,
     /// A question that is none.
     Invalid(&'static str),
+    /// No home folder, Spotlight did not start, or reading the file failed; what went wrong.
     Failed(String),
 }
 
@@ -68,7 +71,8 @@ impl std::error::Error for FileError {}
 ///
 /// # Errors
 ///
-/// [`FileError::Invalid`] for an empty or overlong query, [`FileError::TimedOut`] when Spotlight takes too long.
+/// [`FileError::Invalid`] for an empty or overlong query, [`FileError::TimedOut`] when Spotlight takes too long,
+/// [`FileError::Failed`] without a home folder or when Spotlight does not start.
 pub fn search(query: &str, fence: &Fence, limit: usize) -> Result<Vec<Found>, FileError> {
     let query = query.trim();
     // A leading "-" would be one of Spotlight's options.
@@ -119,7 +123,7 @@ pub fn search(query: &str, fence: &Fence, limit: usize) -> Result<Vec<Found>, Fi
         .lines()
         .map(PathBuf::from)
         // A name with a hidden or invisible character is no name the owner gave a file to find: it could forge
-        // lines in what she is told.
+        // lines in what the owner is told.
         .filter(|path| plain_name(path))
         // First what needs no disk: the fence as written, and the build output a search of a developer's home
         // folder is mostly made of.
@@ -149,7 +153,7 @@ pub fn search(query: &str, fence: &Fence, limit: usize) -> Result<Vec<Found>, Fi
 /// # Errors
 ///
 /// [`FileError::Closed`] for a closed or missing file, [`FileError::NoText`] for a file without readable text,
-/// [`FileError::TooLarge`] beyond [`MAX_READ_BYTES`].
+/// [`FileError::TooLarge`] beyond [`MAX_READ_BYTES`], [`FileError::Failed`] when reading it fails.
 pub fn read_text(path: &Path, fence: &Fence) -> Result<String, FileError> {
     let bytes = read_fenced(path, fence)?;
     let pdf = path
@@ -207,7 +211,8 @@ pub fn real_file(path: &Path, fence: &Fence) -> Result<PathBuf, FileError> {
 ///
 /// # Errors
 ///
-/// [`FileError::Closed`] for a closed, missing or special file, [`FileError::TooLarge`] beyond `most`.
+/// [`FileError::Closed`] for a closed, missing or special file, [`FileError::TooLarge`] beyond `most`,
+/// [`FileError::Failed`] when reading it fails.
 pub fn read_bytes(path: &Path, fence: &Fence, most: u64) -> Result<(Vec<u8>, PathBuf), FileError> {
     let (file, real) = open_fenced(path, fence)?;
     let meta = file.metadata().map_err(|_| FileError::Closed)?;
@@ -284,7 +289,7 @@ fn plain_text(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
-/// The text of a PDF, through PDFKit.
+/// The text of a PDF, through `PDFKit`.
 #[cfg(target_os = "macos")]
 fn pdf_text(bytes: &[u8]) -> Option<String> {
     use objc2::AllocAnyThread as _;

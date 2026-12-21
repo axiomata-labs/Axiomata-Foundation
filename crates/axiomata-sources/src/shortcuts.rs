@@ -23,7 +23,9 @@ static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
 /// What went wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutError {
+    /// A name that is none, or an input too long or holding hidden characters.
     Invalid(&'static str),
+    /// It did not finish in time: 15 seconds to list, two minutes to run.
     TimedOut,
     /// It ran and failed; only that, never its message (it may quote what it worked on).
     Failed,
@@ -45,7 +47,8 @@ impl std::error::Error for ShortcutError {}
 ///
 /// # Errors
 ///
-/// When `shortcuts` does not answer.
+/// [`ShortcutError::TimedOut`] when `shortcuts` does not answer in time, [`ShortcutError::Failed`] when it does not
+/// start or fails.
 pub fn list() -> Result<Vec<String>, ShortcutError> {
     let out = run(Command::new("/usr/bin/shortcuts").arg("list"), LIST_TIMEOUT)?;
     Ok(String::from_utf8_lossy(&out)
@@ -60,7 +63,8 @@ pub fn list() -> Result<Vec<String>, ShortcutError> {
 ///
 /// # Errors
 ///
-/// [`ShortcutError::Invalid`] for a name that is none or an input too long, else see [`ShortcutError`].
+/// [`ShortcutError::Invalid`] for a name that is none or an input too long or holding hidden characters, else see
+/// [`ShortcutError`].
 pub fn run_shortcut(name: &str, input: Option<&str>) -> Result<String, ShortcutError> {
     if !plain(name) || name.starts_with('-') {
         return Err(ShortcutError::Invalid("no such shortcut"));

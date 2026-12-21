@@ -11,7 +11,8 @@
 //! deliberately separate: the former only knows about PTYs and bytes, the
 //! latter only knows about interpreting those bytes, so either is
 //! independently testable (`Terminal` needs no real PTY at all — see
-//! `screen.rs`'s tests) and a caller wires them together ([`session`] does). `Screen` itself has since
+//! `screen.rs`'s tests) and a caller wires them together (the `session` module does, with feature `pty`).
+//! `Screen` itself has since
 //! grown scrollback, an alternate screen, and bracketed-paste tracking
 //! (Checkpoint 4) — see its own module doc comment for the current state.
 
@@ -36,7 +37,7 @@ pub use screen::{Cell, Color, MouseReporting, MouseTracking, Screen, UnderlineSt
 pub struct Terminal {
     parser: vte::Parser,
     screen: Screen,
-    /// The OSC sequence being read (TUI0b): vte buffers one without a bound, so its length is counted here.
+    /// The OSC sequence being read (`TUI0b`): vte buffers one without a bound, so its length is counted here.
     osc: OscGuard,
 }
 
@@ -198,7 +199,7 @@ mod tests {
         assert_eq!(terminal.screen().line_text(0), "ab  ");
     }
 
-    /// TUI0b: an OSC that never ends is cut off at `MAX_OSC_BYTES`, never acted on, and what follows its end is read
+    /// `TUI0b`: an OSC that never ends is cut off at `MAX_OSC_BYTES`, never acted on, and what follows its end is read
     /// as usual.
     #[test]
     fn an_endless_osc_is_dropped_and_never_acted_on() {

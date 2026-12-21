@@ -7,7 +7,7 @@
 //! found an identity document, a passport or a barcode in. Screenshots only when asked for, and then only they. Of a
 //! picture the caller learns its date, kind, place (town and country) and where its small preview lies — never the
 //! picture itself, nor the text Photos read in it. Both stores are Photos' own and undocumented: when one does not
-//! look as expected, the read is taken by Apple's PhotoKit instead (`kit`), which knows days, kinds, favourites and
+//! look as expected, the read is taken by Apple's `PhotoKit` instead (`kit`), which knows days, kinds, favourites and
 //! albums but not the search's words — a read by words then fails as [`PhotoError::NoWords`] rather than guess.
 
 use std::collections::{HashMap, HashSet};
@@ -73,11 +73,11 @@ pub enum PhotoError {
     AlbumClosed,
     /// Photos did not answer in time.
     TimedOut,
-    /// The stores are of a form not known, and PhotoKit — the way taken then — knows no search words.
+    /// The stores are of a form not known, and `PhotoKit` — the way taken then — knows no search words.
     NoWords,
     /// Photos' search index knows none of the library's pictures yet: it is still sorting them.
     NotIndexed,
-    /// The stores are of a form not known, and the owner did not let the app see the photos through PhotoKit.
+    /// The stores are of a form not known, and the owner did not let the app see the photos through `PhotoKit`.
     NoPhotosAccess,
     /// Reading or showing failed; only what, never a store's own text.
     Failed(String),
@@ -125,7 +125,9 @@ impl std::error::Error for PhotoError {}
 /// What a picture is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// A still picture.
     Photo,
+    /// A video.
     Video,
     /// A screenshot, by Photos' own mark or its detection: read only when asked for.
     Screenshot,
@@ -138,10 +140,13 @@ pub struct Photo {
     pub uuid: String,
     /// When it was taken, seconds since 1970.
     pub at: i64,
+    /// What it is.
     pub kind: Kind,
+    /// The owner marked it a favourite.
     pub favorite: bool,
     /// The town it was taken in, when Photos knows it.
     pub town: Option<String>,
+    /// The country it was taken in, when Photos knows it.
     pub country: Option<String>,
 }
 
@@ -168,6 +173,7 @@ pub struct Query {
     pub words: Vec<String>,
     /// Only the pictures of the owner's album of this name.
     pub album: Option<String>,
+    /// Only the owner's favourites.
     pub favorites: bool,
     /// Only screenshots — else never one.
     pub screenshots: bool,
@@ -360,7 +366,7 @@ pub fn read(query: &Query, closed: &[String]) -> Result<Found, PhotoError> {
     }
 }
 
-/// Reads what `query` asks for through Apple's PhotoKit, as [`read`] does when the stores are of a form not known —
+/// Reads what `query` asks for through Apple's `PhotoKit`, as [`read`] does when the stores are of a form not known —
 /// called by itself only to try that way: days, kinds, favourites and albums, no words, no places. macOS asks the
 /// owner once whether the app may see the photos.
 ///

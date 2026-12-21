@@ -6,7 +6,7 @@
 //! followed), which is then renamed over the target. The rename keeps the
 //! target's permission bits, so saving a script does not lose its `+x`.
 //! Every open, rename and unlink acts relative to a pinned parent directory,
-//! not by path name — see [`crate::pinned`] for why.
+//! not by path name, so a parent swapped for a symlink between two steps cannot lead the write out of the root.
 
 use std::fs;
 use std::io::Read;
@@ -77,6 +77,7 @@ impl std::fmt::Display for Version {
 pub struct TextFile {
     /// The relative path as requested, with `/` separators.
     pub rel: String,
+    /// The whole file as text.
     pub content: String,
     /// Fingerprint of `content`, to hand back to [`write_text`].
     pub version: Version,
@@ -93,6 +94,7 @@ pub struct Image {
     pub rel: String,
     /// One of the MIME types [`image_mime`] maps an extension onto.
     pub mime: &'static str,
+    /// The file's bytes in standard base64 with padding.
     pub base64: String,
 }
 
@@ -103,16 +105,19 @@ pub struct Audio {
     pub rel: String,
     /// One of the MIME types [`audio_mime`] maps an extension onto.
     pub mime: &'static str,
+    /// The whole file.
     pub bytes: Vec<u8>,
 }
 
 /// Reads a UTF-8 text file of at most `max_bytes`.
 ///
-/// Errors:
-///     [`FilesError::NotFound`] if it does not exist,
-///     [`FilesError::TooLarge`] over `max_bytes` (also if it grows past it
-///     while being read), [`FilesError::NotUtf8`] for binary content (see
-///     [`text_from_bytes`]), and every guard failure of [`Root::resolve`].
+/// # Errors
+///
+/// [`FilesError::NotFound`] if it does not exist,
+/// [`FilesError::TooLarge`] over `max_bytes` (also if it grows past it
+/// while being read), [`FilesError::NotUtf8`] for binary content (see
+/// [`text_from_bytes`]), every guard failure of [`Root::resolve`], and [`FilesError::Io`] if the file cannot be
+/// read.
 pub fn read_text(root: &Root, rel: &str, max_bytes: u64) -> Result<TextFile, FilesError> {
     let resolved = root.resolve_entry(rel)?;
     if !resolved.exists {
@@ -145,9 +150,10 @@ pub fn text_from_bytes(bytes: Vec<u8>) -> Option<String> {
 /// The current version of a file, or `None` if it does not exist — what a
 /// watcher compares against to tell its own writes from someone else's.
 ///
-/// Errors:
-///     as [`read_text`], except that a missing file is `Ok(None)` and the
-///     content need not be UTF-8.
+/// # Errors
+///
+/// As [`read_text`] with [`MAX_READ_BYTES`] as the limit, except that a missing file is `Ok(None)` and the
+/// content need not be UTF-8.
 pub fn current_version(root: &Root, rel: &str) -> Result<Option<Version>, FilesError> {
     let resolved = root.resolve_entry(rel)?;
     if !resolved.exists {
@@ -166,10 +172,11 @@ pub fn current_version(root: &Root, rel: &str) -> Result<Option<Version>, FilesE
 /// are two steps, so a writer racing into that gap is not caught; the watcher
 /// (E5) reports it right after.
 ///
-/// Errors:
-///     [`FilesError::TooLarge`] over `max_bytes`, [`FilesError::Conflict`]
-///     for a stale `expected`, [`FilesError::Io`] if the parent directory is
-///     missing, and every guard failure of [`Root::resolve`].
+/// # Errors
+///
+/// [`FilesError::TooLarge`] over `max_bytes`, [`FilesError::Conflict`]
+/// for a stale `expected`, [`FilesError::Io`] if the parent directory is
+/// missing or the write fails, and every guard failure of [`Root::resolve`].
 pub fn write_text(
     root: &Root,
     rel: &str,
@@ -203,9 +210,10 @@ pub fn write_text(
 /// Makes `rel` a new, empty text file and returns its version; refused if
 /// anything is already there — never an overwrite (the tree's "New file", W13).
 ///
-/// Errors:
-///     [`FilesError::Refused`] if something exists at `rel` or the guard
-///     refuses it, [`FilesError::Io`] if the parent folder is missing.
+/// # Errors
+///
+/// [`FilesError::Refused`] if something exists at `rel` or the guard
+/// refuses it, [`FilesError::Io`] if the parent folder is missing.
 pub fn create_text(root: &Root, rel: &str) -> Result<Version, FilesError> {
     let resolved = root.resolve_entry(rel)?;
     if resolved.exists {
@@ -218,9 +226,10 @@ pub fn create_text(root: &Root, rel: &str) -> Result<Version, FilesError> {
 /// Deletes a file. For an allowed symlink this removes the link, never the
 /// file it points to.
 ///
-/// Errors:
-///     [`FilesError::NotFound`] if it does not exist, [`FilesError::Io`] if
-///     the unlink fails, and every guard failure of [`Root::resolve`].
+/// # Errors
+///
+/// [`FilesError::NotFound`] if it does not exist, [`FilesError::Io`] if
+/// the unlink fails, and every guard failure of [`Root::resolve`].
 pub fn delete(root: &Root, rel: &str) -> Result<(), FilesError> {
     let resolved = root.resolve_entry(rel)?;
     if !resolved.exists {
@@ -231,10 +240,11 @@ pub fn delete(root: &Root, rel: &str) -> Result<(), FilesError> {
 
 /// Reads a raster image of at most `max_bytes`, base64-encoded.
 ///
-/// Errors:
-///     [`FilesError::Refused`] for an extension [`image_mime`] does not know
-///     (checked before the file system is touched), [`FilesError::NotFound`],
-///     [`FilesError::TooLarge`], and every guard failure of [`Root::resolve`].
+/// # Errors
+///
+/// [`FilesError::Refused`] for an extension [`image_mime`] does not know
+/// (checked before the file system is touched), [`FilesError::NotFound`],
+/// [`FilesError::TooLarge`], [`FilesError::Io`], and every guard failure of [`Root::resolve`].
 pub fn read_image(root: &Root, rel: &str, max_bytes: u64) -> Result<Image, FilesError> {
     let mime = image_mime(rel).ok_or_else(|| {
         refused(
@@ -252,10 +262,11 @@ pub fn read_image(root: &Root, rel: &str, max_bytes: u64) -> Result<Image, Files
 
 /// Reads an audio file of at most `max_bytes` through the pinned walk, as [`read_image`] reads a picture.
 ///
-/// Errors:
-///     [`FilesError::Refused`] for an extension [`audio_mime`] does not know
-///     (checked before the file system is touched), [`FilesError::NotFound`],
-///     [`FilesError::TooLarge`], and every guard failure of [`Root::resolve`].
+/// # Errors
+///
+/// [`FilesError::Refused`] for an extension [`audio_mime`] does not know
+/// (checked before the file system is touched), [`FilesError::NotFound`],
+/// [`FilesError::TooLarge`], [`FilesError::Io`], and every guard failure of [`Root::resolve`].
 pub fn read_audio(root: &Root, rel: &str, max_bytes: u64) -> Result<Audio, FilesError> {
     let mime = audio_mime(rel)
         .ok_or_else(|| refused(rel, "not a supported audio type (mp3/m4a/wav/flac/ogg)"))?;
@@ -290,7 +301,7 @@ fn encode_image(rel: &str, mime: &'static str, bytes: &[u8]) -> Image {
 /// The raster images the file service reads as pictures, `(extension, MIME type)`: the types the app's Markdown
 /// renderer allows inline (`core/markdown.ts`'s `DATA_IMAGE_RE`, held to this list by a test in the app) and that
 /// the file app opens as a picture (it asks the app for this list). SVG is never included: it can carry `<script>`.
-/// Whether BMP/TIFF/HEIC/AVIF actually render is up to WebKit's image stack, not this list.
+/// Whether BMP/TIFF/HEIC/AVIF actually render is up to `WebKit`'s image stack, not this list.
 pub const IMAGE_TYPES: [(&str, &str); 11] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -305,8 +316,8 @@ pub const IMAGE_TYPES: [(&str, &str); 11] = [
     ("avif", "image/avif"),
 ];
 
-/// The audio a web view's `<audio>` plays, `(extension, MIME type)` (WebKit: MP3, AAC in M4A, WAV, FLAC; Ogg where the
-/// system has it). A bare `.aac` is an ADTS stream, not an MP4 container.
+/// The audio a web view's `<audio>` plays, `(extension, MIME type)` (`WebKit`: MP3, AAC in M4A, WAV, FLAC; Ogg where
+/// the system has it). A bare `.aac` is an ADTS stream, not an MP4 container.
 pub const AUDIO_TYPES: [(&str, &str); 8] = [
     ("mp3", "audio/mpeg"),
     ("m4a", "audio/mp4"),

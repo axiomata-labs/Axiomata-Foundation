@@ -19,7 +19,7 @@
 //! `CSI nS` `CSI r` — dropping those left the old lines in place and drew
 //! the new ones over them.
 //!
-//! TUI0b (`docs/plans/terminal-tui.md`) made it a terminal a full-screen TUI
+//! `TUI0b` (`docs/plans/terminal-tui.md`) made it a terminal a full-screen TUI
 //! can rely on: it answers the queries a TUI starts with (device attributes,
 //! DECRQM, the cursor position, XTVERSION, colours, the kitty keyboard
 //! query), keeps `?25`, focus, synchronized output and the mouse modes apart,
@@ -47,10 +47,9 @@ const TAB_STOP: usize = 8;
 
 /// A cell's foreground/background colour. Palette resolution (which actual
 /// RGB an `Indexed` value maps to, e.g. against the active theme) is a
-/// rendering concern — Checkpoint 3's canvas renderer (`TerminalScreen.ts`),
-/// not this model. `Serialize` (tagged, snake_case — matching the Tauri
-/// glue layer's own `TerminalEvent` convention) lets that renderer receive
-/// this enum over IPC as-is, with no parallel DTO to keep in sync.
+/// rendering concern of the view, not this model. `Serialize` (tagged,
+/// `snake_case`) lets a view receive this enum as-is, inside a
+/// [`crate::wire::Frame`], with no parallel DTO to keep in sync.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Color {
@@ -61,11 +60,21 @@ pub enum Color {
     /// A 16- or 256-colour palette index (SGR 30-37/90-97/40-47/100-107, or
     /// the extended `38;5;n` / `48;5;n` forms). A struct variant (not a
     /// tuple one) purely so `#[serde(tag = "type")]` — internally-tagged
-    /// representation, matching `TerminalEvent`'s own convention — is even
+    /// representation — is even
     /// allowed here; serde requires struct or unit variants for that.
-    Indexed { index: u8 },
+    Indexed {
+        /// The palette entry: 0–15 the 16 basic colours, 16–255 the extended ones.
+        index: u8,
+    },
     /// A 24-bit truecolor value (`38;2;r;g;b` / `48;2;r;g;b`).
-    Rgb { r: u8, g: u8, b: u8 },
+    Rgb {
+        /// Red, 0–255.
+        r: u8,
+        /// Green, 0–255.
+        g: u8,
+        /// Blue, 0–255.
+        b: u8,
+    },
 }
 
 /// How the running program wants mouse wheel turns delivered (card #80): not at all (the terminal scrolls its own
@@ -75,9 +84,12 @@ pub enum Color {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseReporting {
+    /// No mouse reports: the wheel stays with the terminal.
     #[default]
     Off,
+    /// Reports as `CSI M` and three bytes, one byte per value: a column or row past 223 cannot be reported.
     X10,
+    /// Reports as `CSI < b;x;y M` / `m` (`?1006`).
     Sgr,
 }
 
@@ -85,10 +97,15 @@ pub enum MouseReporting {
 /// reason as [`Color`] — sent to the frontend renderer as-is.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Cell {
+    /// The character drawn, a space for an empty cell.
     pub ch: char,
+    /// The text colour.
     pub fg: Color,
+    /// The background colour.
     pub bg: Color,
+    /// Bold text (SGR `1`, off with `22`).
     pub bold: bool,
+    /// Underlined text (SGR `4`, `4:n` or `21`, off with `24` or `4:0`); its form is [`Self::underline_style`].
     pub underline: bool,
     /// Whether this cell is part of an active OSC 8 terminal hyperlink —
     /// Checkpoint 5r, owner-reported (Ghostty screenshot comparison):
@@ -102,21 +119,25 @@ pub struct Cell {
     /// at all, so every one of those underline bytes rendered permanently,
     /// looking visibly different from Ghostty. The renderer's "was this
     /// underlined via a hyperlink, and if so don't draw the underline"
-    /// decision reads this; the URL itself is [`Self::link`]'s (TUI0b). See
-    /// [`Screen::active_hyperlink`]
+    /// decision reads this; the URL itself is [`Self::link`]'s (`TUI0b`). See
+    /// the screen's own `active_hyperlink` flag
     /// for how this gets set, and why it's tracked independently of `pen`'s
     /// own SGR-reset lifecycle rather than as a `pen`-only attribute.
     pub hyperlink: bool,
-    /// The rest of the SGR attributes a TUI draws with (TUI0b): faint text, italics, foreground and background
-    /// swapped, text that takes its cell but is not shown, a line through it. Left out of the wire form while off.
+    /// Faint text (SGR `2`, off with `22`). This and the four attributes below it, the rest of the SGR attributes a
+    /// TUI draws with (`TUI0b`), are left out of the wire form while off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dim: bool,
+    /// Italic text (SGR `3`, off with `23`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub italic: bool,
+    /// Foreground and background swapped (SGR `7`, off with `27`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverse: bool,
+    /// Text that takes its cell but is not shown (SGR `8`, off with `28`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub invisible: bool,
+    /// A line through the text (SGR `9`, off with `29`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub strike: bool,
     /// How `underline` is drawn when it is not a single straight line (`CSI 4:3 m` curly, `21` double, …).
@@ -144,11 +165,16 @@ pub struct Cell {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnderlineStyle {
+    /// One straight line (`4`, `4:1`, and any style this model does not know).
     #[default]
     Single,
+    /// Two straight lines (`4:2`, `21`).
     Double,
+    /// A wavy line (`4:3`).
     Curly,
+    /// A dotted line (`4:4`).
     Dotted,
+    /// A dashed line (`4:5`).
     Dashed,
 }
 
@@ -206,10 +232,14 @@ impl Default for Cell {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseTracking {
+    /// No mouse events.
     #[default]
     Off,
+    /// Presses and releases (`?1000`).
     Clicks,
+    /// Presses, releases and motion with a button down (`?1002`).
     Drags,
+    /// Presses, releases and all motion (`?1003`).
     Motion,
 }
 
@@ -307,7 +337,7 @@ pub struct Screen {
     /// [`Self::in_alt_screen`] — `None` whenever it isn't (the common case).
     saved_primary: Option<SavedPrimary>,
     /// Whether the running program has asked for bracketed paste (`CSI
-    /// ?2004h`) — read by the Tauri glue layer so pasted text can be
+    /// ?2004h`) — read by the app so pasted text can be
     /// wrapped in `\x1b[200~...\x1b[201~` only when the program actually
     /// asked for it (see [`Self::bracketed_paste`]'s own doc comment).
     bracketed_paste: bool,
@@ -354,8 +384,8 @@ pub struct Screen {
     mouse_tracking: MouseTracking,
     /// Whether the program asked for the SGR mouse encoding (`?1006`).
     mouse_sgr: bool,
-    /// What the terminal answers the program (TUI0b): device attributes, mode reports, the cursor position, colours —
-    /// the glue writes it back to the PTY after each feed ([`Self::take_replies`]).
+    /// What the terminal answers the program (`TUI0b`): device attributes, mode reports, the cursor position,
+    /// colours — the glue writes it back to the PTY after each feed ([`Self::take_replies`]).
     replies: Vec<u8>,
     /// `?25`: a TUI hides the cursor while it draws, or for good when it draws its own.
     cursor_visible: bool,
@@ -460,7 +490,7 @@ impl Screen {
         grid
     }
 
-    /// Blanks the half of any wide character whose other half an erase, a shift or a resize took away (TUI0b): half a
+    /// Blanks the half of any wide character whose other half an erase, a shift or a resize took away (`TUI0b`): half a
     /// wide character cannot be drawn. A blanked cell keeps its colours.
     fn mend_wide(row: &mut [Cell]) {
         let orphan = |cell: Cell| Cell {
@@ -536,11 +566,9 @@ impl Screen {
         (0..self.rows as u16).map(|r| self.line_text(r)).collect()
     }
 
-    /// Every row's full cell data (character, colours, attributes) — what
-    /// Checkpoint 3's canvas renderer actually draws from, unlike
-    /// [`Self::to_lines`]'s plain-text view (kept for whatever still wants
-    /// it, e.g. a future copy/paste feature, but no longer what the Tauri
-    /// glue layer sends over IPC once there's colour to show).
+    /// Every row's full cell data (character, colours, attributes) — what a
+    /// view draws from, unlike [`Self::to_lines`]'s plain-text view (kept for
+    /// whatever wants only the text).
     pub fn rows(&self) -> &[Vec<Cell>] {
         &self.grid
     }
@@ -565,8 +593,8 @@ impl Screen {
     }
 
     /// Whether the running program has asked for bracketed paste (`CSI
-    /// ?2004h`, not yet followed by `?2004l`) — checked by the Tauri glue
-    /// layer before wrapping pasted text in `\x1b[200~...\x1b[201~`.
+    /// ?2004h`, not yet followed by `?2004l`) — checked by the app
+    /// before wrapping pasted text in `\x1b[200~...\x1b[201~`.
     /// Un-bracketed paste into a program that *did* ask for it can trigger
     /// unwanted side effects (auto-indent in an editor mistaking pasted
     /// text for individually typed keystrokes); wrapping it for a program
@@ -647,9 +675,8 @@ impl Screen {
 
     /// Reads and clears whether a BEL (`0x07`) has arrived since the last
     /// call — Checkpoint 5b's "Visueller Bell" setting. A plain flag, not a
-    /// counter or queue: the Tauri glue layer calls this once per `feed()`
-    /// (see `terminal.rs`'s `screen_event`) to build each `TerminalEvent::Screen`
-    /// snapshot, and the frontend only ever needs "did at least one bell
+    /// counter or queue: the app calls this once per `feed()` to build each
+    /// frame it sends, and the frontend only ever needs "did at least one bell
     /// happen since the last snapshot" to flash its own overlay once — a
     /// program ringing the bell five times between two snapshots doesn't
     /// need the tile to flash five times, it needs to flash once, same as
@@ -673,7 +700,7 @@ impl Screen {
     /// [`Self::rows`]) since scrollback and the live grid aren't stored
     /// contiguously — fine for how this is actually used (an on-demand
     /// fetch when the owner scrolls, not part of the per-keystroke
-    /// snapshot; see `terminal_scrollback` in the Tauri glue layer).
+    /// frame).
     pub fn visible_rows(&self, scroll_offset: u16) -> Vec<Vec<Cell>> {
         self.history_window(usize::from(scroll_offset)).0
     }
@@ -1613,7 +1640,7 @@ impl Perform for Screen {
     }
 
     /// OSC 8 (`ESC ] 8 ; params ; URI ST`) — terminal hyperlinks, Checkpoint
-    /// 5r (see [`Screen::active_hyperlink`]'s own doc comment for the full
+    /// 5r (see the screen's `active_hyperlink` flag and its doc comment for the full
     /// story). `vte` splits the OSC payload on `;` into `params`: `params[0]`
     /// is the OSC number itself (`b"8"`), `params[1]` is OSC 8's own
     /// `id=...`/`key=value` parameter list, `params[2]` is the URI —
@@ -1622,7 +1649,7 @@ impl Perform for Screen {
     /// missing, third segment, but a missing one is treated the same way
     /// defensively rather than leaving a hyperlink stuck open on a
     /// malformed sequence). The URI is kept in [`Screen::links`], each cell
-    /// carries its id ([`Cell::link`], TUI0b); the `id=` parameter is not
+    /// carries its id ([`Cell::link`], `TUI0b`); the `id=` parameter is not
     /// needed for that and is ignored.
     ///
     /// Also OSC 52 (a clipboard write; a read is never answered) and OSC
@@ -1803,7 +1830,7 @@ mod tests {
     /// this is here so that path has its own direct test under its other
     /// final byte too, not just via `G` above, even though no live app has
     /// been observed sending it yet (`csi_dispatch`'s own doc comment on the
-    /// `'G' | '`'` arm explains why they're handled together).
+    /// `` 'G' | '`' `` arm explains why they're handled together).
     #[test]
     fn horizontal_position_absolute_backtick_behaves_exactly_like_cha() {
         let mut screen = Screen::new(1, 20);
@@ -2875,7 +2902,7 @@ mod tests {
         assert!(!screen.bracketed_paste());
     }
 
-    /// TUI0b: a screen fed `bytes`.
+    /// `TUI0b`: a screen fed `bytes`.
     fn fed(rows: u16, cols: u16, bytes: &[u8]) -> Screen {
         let mut screen = Screen::new(rows, cols);
         vte::Parser::new().advance(&mut screen, bytes);

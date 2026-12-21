@@ -48,7 +48,9 @@ const MAX_URL_CHARS: usize = 2000;
 pub struct App {
     /// Its name as the Finder shows it ("Safari").
     pub name: String,
+    /// Its bundle identifier ("com.apple.Safari").
     pub bundle: String,
+    /// Where its bundle lies ("/Applications/Safari.app").
     pub path: PathBuf,
 }
 
@@ -59,6 +61,7 @@ pub enum AppError {
     Blocked,
     /// No such app, or an address that is no plain `https` one.
     Invalid(&'static str),
+    /// `/usr/bin/open` did not start, or macOS refused.
     Failed(String),
 }
 

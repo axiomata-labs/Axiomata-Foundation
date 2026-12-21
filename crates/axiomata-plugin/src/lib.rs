@@ -70,7 +70,10 @@ pub const WIT: &str = include_str!("../wit/plugin.wit");
 
 /// The building blocks of a plugin's page, as the app draws them.
 pub mod ui {
-    pub use crate::bindings::axiomata::plugin::ui::*;
+    // By name, not `*`: the generated `Host` trait and `add_to_linker` are the engine's wiring, not page blocks.
+    pub use crate::bindings::axiomata::plugin::ui::{
+        Action, Block, Button, Choice, Event, Field, Node, Page, Picture, Switch,
+    };
 }
 
 mod bindings {
@@ -91,32 +94,63 @@ const FREE_INTERFACES: &[&str] = &["log", "settings", "ui"];
 /// Everything that can go wrong; each message names what happened in words for the app's page.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// What the user typed names no source ([`Source::parse`]), no HTTPS client could be made, or a GitHub release
+    /// has no `plugin.json` and `plugin.wasm` of its own.
     #[error("{0}")]
     Source(String),
+    /// A download or a folder's file could not be read: an HTTP error, GitHub's answer about a release that does not
+    /// read, more bytes than allowed, or no plain file.
     #[error("could not fetch {what}: {why}")]
-    Fetch { what: String, why: String },
+    Fetch {
+        /// The address or path read.
+        what: String,
+        /// Why it failed.
+        why: String,
+    },
+    /// A manifest does not read or a field is not well formed ([`Manifest::check`]), or the files of an installed
+    /// version hold another plugin or version.
     #[error("the manifest is not valid: {0}")]
     Manifest(String),
+    /// The component's SHA-256 is not the one its manifest names.
     #[error("the plugin's code does not match the checksum its manifest names")]
     Checksum,
+    /// The manifest is for the app named here (its letters, digits and `-` alone, at most 40), not this one.
     #[error("the plugin is for {0}, not for this app")]
     WrongApp(String),
+    /// The plugin was built against the interface version named here, which this app does not link
+    /// ([`App::speaks`]).
     #[error("the plugin needs a newer app (it was built against interface {0})")]
     NewerApp(Version),
+    /// The engine, the linker or the app's own imports could not be set up, or a component cannot run here: it does
+    /// not translate, imports what the app does not offer or what its rights do not cover, does not export its page
+    /// or a hook its manifest provides, or does not link.
     #[error("the plugin cannot run here: {0}")]
     Component(String),
+    /// What was asked does not fit what is installed: a plugin of the same id from another source, no version to go
+    /// back to, a right or place the plugin does not ask for, or updating by itself for one from a folder.
     #[error("{0}")]
     Conflict(String),
+    /// No plugin of this id is installed, or the text is no id a plugin can have.
     #[error("no plugin {0} is installed")]
     Missing(String),
+    /// The plugin is switched off, so it is not called.
     #[error("the plugin {0} is switched off")]
     Off(String),
+    /// A call of the plugin failed or returned a page that is not well formed.
     #[error("the plugin {id} failed: {why}")]
-    Run { id: String, why: String },
+    Run {
+        /// The plugin's id.
+        id: String,
+        /// What went wrong, such as the time limit passed, the memory budget spent, a wait, a trap, a missing
+        /// export, or what is wrong with the page.
+        why: String,
+    },
+    /// A file or folder under the plugin folder could not be read or written, or a `state.json` is not valid.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
+/// The result of this crate's functions, failing with [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The app whose plugins these are.
@@ -183,11 +217,14 @@ impl Default for Limits {
 /// What the app keeps about an installed plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// Where it was installed from; updates are looked for there alone.
     pub source: Source,
+    /// The version installed and called.
     pub current: Version,
     /// The version before, kept for one step back.
     #[serde(default)]
     pub previous: Option<Version>,
+    /// Whether it is switched on: one switched off answers no hook and is not called ([`Error::Off`]).
     pub enabled: bool,
     /// The rights the user granted: always among those the current manifest asks for.
     pub granted: Vec<String>,
@@ -217,7 +254,9 @@ pub struct State {
 /// An installed plugin, as the app's page shows it.
 #[derive(Debug, Clone)]
 pub struct Installed {
+    /// The manifest of its current version.
     pub manifest: Manifest,
+    /// What the app keeps about it.
     pub state: State,
 }
 
@@ -243,7 +282,9 @@ impl Installed {
 
 /// A plugin fetched and checked, waiting for the user's yes.
 pub struct Offer {
+    /// Where it was fetched from.
     pub source: Source,
+    /// Its manifest, checked against the app.
     pub manifest: Manifest,
     /// The version it would replace, if one is installed.
     pub replaces: Option<Version>,
@@ -280,10 +321,13 @@ impl std::fmt::Debug for Offer {
 }
 
 impl Offer {
+    /// Who publishes it: the GitHub account, the address's host, or "local" — from where it came, never from what its
+    /// manifest says.
     pub fn publisher(&self) -> String {
         self.source.publisher()
     }
 
+    /// Whether it is one of ours ("Von Axiomata"): only a GitHub repository of [`OURS`].
     pub fn is_ours(&self) -> bool {
         self.source.is_ours()
     }
@@ -306,13 +350,18 @@ pub enum Checked {
     Current(String),
     /// A newer one installed itself (asking for nothing more, updating by itself allowed).
     Updated {
+        /// The plugin's id.
         id: String,
+        /// The version now installed.
         version: Version,
     },
     /// A newer one waits for the user's click.
     Waiting(Box<Offer>),
+    /// Looking for it, or installing it by itself, failed.
     Failed {
+        /// The plugin's id.
         id: String,
+        /// What went wrong.
         error: Error,
     },
 }
@@ -351,6 +400,10 @@ pub struct Plugins {
 impl Plugins {
     /// Opens the plugins of `app` kept under `root` (`~/.hauch/plugins`). `language` is the app's (`de`), `log`
     /// where the plugins' lines go.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Component`] when wasmtime's engine, the thread that moves its epochs, or the linker cannot be made.
     pub fn open(
         root: PathBuf,
         app: App,
@@ -366,6 +419,11 @@ impl Plugins {
     /// component importing one must ask for the right named like the interface; each function checks
     /// [`Plugged::granted`] itself, since the user may take a right back, and runs what takes long
     /// [`Plugged::off_the_clock`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Component`] when wasmtime's engine, the thread that moves its epochs, or the linker cannot be made, or
+    /// when `imports` fails.
     pub fn open_with(
         root: PathBuf,
         app: App,
@@ -427,6 +485,14 @@ impl Plugins {
     }
 
     /// One installed plugin.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Missing`] when `id` is no plugin's id or has no `state.json`.
+    /// - [`Error::Io`] when its state or its current version's manifest cannot be read, or the state is not valid.
+    /// - [`Error::Manifest`], [`Error::WrongApp`] or [`Error::NewerApp`] when that manifest no longer passes
+    ///   [`Manifest::read`] (an app update may have dropped the interface version it was built against), or holds
+    ///   another plugin or version.
     pub fn installed(&self, id: &str) -> Result<Installed> {
         let state = self.state(id)?;
         let manifest = self.manifest(id, &state.current)?;
@@ -455,12 +521,30 @@ impl Plugins {
 
     /// Fetches what the user typed (`owner/repo`, an address, a folder) and checks it: nothing is installed yet.
     /// Blocks on the network for a GitHub repository or an address.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Source`] when the text names no source ([`Source::parse`]) or a GitHub release lacks the plugin's
+    ///   files; [`Error::Fetch`] when a download or a folder's file fails.
+    /// - [`Error::Manifest`], [`Error::WrongApp`] or [`Error::NewerApp`] when the manifest does not pass
+    ///   [`Manifest::read`].
+    /// - [`Error::Checksum`] when the component does not match the manifest's SHA-256.
+    /// - [`Error::Component`] when the component cannot run here: it does not translate, imports what the app does not
+    ///   offer or its rights do not cover, does not export its page or a hook it provides, or does not link.
+    /// - [`Error::Conflict`] when a plugin of the same id is installed from another source.
     pub fn fetch(&self, typed: &str) -> Result<Offer> {
         self.offer(Source::parse(typed)?)
     }
 
     /// Installs a fetched plugin after the user's yes, granting the rights it asks for — those it asked before stay
     /// as the user left them. Returns it as installed.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Conflict`] when a plugin of the same id is installed from another source.
+    /// - [`Error::Io`] when the plugin folder, the version's files or the state cannot be written, or a version older
+    ///   than the previous one cannot be removed.
+    /// - The errors of [`Plugins::installed`] when the plugin is read back.
     pub fn install(&self, offer: Offer) -> Result<Installed> {
         let _changing = lock(&self.changing);
         let id = offer.manifest.id.clone();
@@ -540,6 +624,15 @@ impl Plugins {
     /// Looks for a newer release of `id` — newer than the installed one and than one the user went back from;
     /// `None` when there is none. Notes the time before it looks (a source that fails is not asked again at every
     /// start), and what it found. The component is fetched and translated only for a newer version.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Missing`] when `id` is not installed; [`Error::Io`] when its state cannot be read or written.
+    /// - [`Error::Source`] or [`Error::Fetch`] when the newest release cannot be fetched.
+    /// - [`Error::Manifest`], [`Error::WrongApp`] or [`Error::NewerApp`] when its manifest does not pass
+    ///   [`Manifest::read`]; [`Error::Conflict`] when it is the manifest of another plugin.
+    /// - For a newer version, [`Error::Checksum`], [`Error::Component`] or [`Error::Conflict`] as in
+    ///   [`Plugins::fetch`].
     pub fn check(&self, id: &str) -> Result<Option<Offer>> {
         let state = self.state(id)?;
         self.change(id, |state| state.checked = Some(now()))?;
@@ -603,6 +696,13 @@ impl Plugins {
     /// Goes back to the version before (and forward again with a second call). The grants stay as they are: a right
     /// the other version does not ask for reaches nothing there, since its component cannot import it. The version
     /// gone back from is held back: updates offer only what is newer.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Missing`] when `id` is not installed; [`Error::Io`] when its state cannot be read or written.
+    /// - [`Error::Conflict`] when there is no version before.
+    /// - The errors of [`Plugins::installed`] when the manifest of the version before, or the plugin after, cannot be
+    ///   read.
     pub fn roll_back(&self, id: &str) -> Result<Installed> {
         let _changing = lock(&self.changing);
         let mut state = self.state(id)?;
@@ -620,6 +720,11 @@ impl Plugins {
     }
 
     /// Removes `id` with its storage, after the app asked the user.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Missing`] when `id` is not installed; [`Error::Io`] when its state does not read or its folder cannot
+    /// be removed.
     pub fn remove(&self, id: &str) -> Result<()> {
         let _changing = lock(&self.changing);
         self.state(id)?;
@@ -629,12 +734,21 @@ impl Plugins {
     }
 
     /// Switches `id` on or off.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Missing`] when `id` is not installed; [`Error::Io`] when its state cannot be read or written.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
         self.change(id, |state| state.enabled = enabled)
     }
 
     /// Lets `id` update itself, or not. Not one from a folder: other programs may write there, and what they put
     /// would run unasked.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Conflict`] when `auto` is asked for a plugin from a folder.
+    /// - [`Error::Missing`] when `id` is not installed; [`Error::Io`] when its state cannot be read or written.
     pub fn set_auto_update(&self, id: &str, auto: bool) -> Result<()> {
         if auto && matches!(self.state(id)?.source, Source::Folder { .. }) {
             return Err(Error::Conflict(format!(
@@ -652,6 +766,13 @@ impl Plugins {
 
     /// Grants one of the rights `id` asks for, or takes back one it holds — also one the version gone back to does
     /// not ask for.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Plugins::installed`].
+    /// - [`Error::Conflict`] when granting a right the current version does not ask for, or taking back one it neither
+    ///   holds nor asks for.
+    /// - [`Error::Io`] when the state cannot be written.
     pub fn set_right(&self, id: &str, right: &str, granted: bool) -> Result<()> {
         let installed = self.installed(id)?;
         let held = !granted && installed.state.granted.iter().any(|had| had == right);
@@ -669,6 +790,12 @@ impl Plugins {
     }
 
     /// Gives `id` one of the places it asks for, or takes it back: its page is then only on the page "Plugins".
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Plugins::installed`].
+    /// - [`Error::Conflict`] when the current version does not ask for `place`.
+    /// - [`Error::Io`] when the state cannot be written.
     pub fn set_place(&self, id: &str, place: &str, given: bool) -> Result<()> {
         let installed = self.installed(id)?;
         if !installed.manifest.places.iter().any(|asked| asked == place) {
@@ -685,6 +812,17 @@ impl Plugins {
     }
 
     /// The plugin's page as it is now.
+    ///
+    /// # Errors
+    ///
+    /// - The errors of [`Plugins::installed`] when the plugin is not loaded yet and cannot be read.
+    /// - [`Error::Off`] when it is switched off.
+    /// - [`Error::Component`] when its component does not link with what this app offers.
+    /// - When its machine code must be made again (missing, changed, or from another wasmtime): [`Error::Checksum`]
+    ///   when its component does not match its manifest's SHA-256, [`Error::Component`] when the component does not
+    ///   translate, [`Error::Io`] when its files cannot be read or written.
+    /// - [`Error::Run`] when the call fails — a trap, the time limit, the memory budget, a wait — or the page it
+    ///   returns is not well formed.
     pub fn page(&self, id: &str) -> Result<ui::Page> {
         let page = self.run(id, |store, instance, _| {
             bindings::Base::new(&mut *store, instance)?
@@ -699,6 +837,10 @@ impl Plugins {
     }
 
     /// The user did something on the plugin's page; returns the page after.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Plugins::page`].
     pub fn handle(&self, id: &str, event: &ui::Event) -> Result<ui::Page> {
         let page = self.run(id, |store, instance, _| {
             bindings::Base::new(&mut *store, instance)?
@@ -715,6 +857,11 @@ impl Plugins {
     /// Calls `function` of the app's hooks (`<package>/hooks`) in `id`, with `params` and its results as a tuple
     /// (`(String,)` → `(Option<String>,)`). The app calls only hooks the plugin's manifest provides
     /// ([`Plugins::providing`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Plugins::page`] up to the call, and [`Error::Run`] when the call fails — a trap, the time limit,
+    /// the memory budget, a wait — or the plugin does not export `function` with these types.
     pub fn call<Params, Results>(&self, id: &str, function: &str, params: Params) -> Result<Results>
     where
         Params: ComponentNamedList + Lower + Send + Sync,

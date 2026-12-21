@@ -51,12 +51,15 @@ const PATTERN_SIZE_LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchQuery {
+    /// What to look for; never empty.
     pub pattern: String,
     /// `pattern` is a regular expression; otherwise it is taken literally.
     #[serde(default)]
     pub regex: bool,
+    /// Upper and lower case differ; otherwise they match each other.
     #[serde(default)]
     pub case_sensitive: bool,
+    /// The match must start and end at a word boundary (`\b`).
     #[serde(default)]
     pub whole_word: bool,
     /// Only files matching one of these globs (none: every file).
@@ -75,6 +78,7 @@ pub struct LineMatch {
     /// The match on that line, `[col, end)` in UTF-16 units; `end` is the
     /// line's end when the match goes on past it.
     pub col: u32,
+    /// The end of the match on its line (exclusive), see `col`.
     pub end: u32,
     /// The line (or a window of it, see [`SNIPPET_UNITS`]) to show.
     pub text: String,
@@ -85,7 +89,9 @@ pub struct LineMatch {
 /// The matches in one file, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileMatches {
+    /// The file's path in the root, with `/` separators.
     pub rel: String,
+    /// At least one match, in the order they occur.
     pub matches: Vec<LineMatch>,
 }
 
@@ -94,6 +100,7 @@ pub struct FileMatches {
 pub struct SearchSummary {
     /// Files with at least one match, and matches in all of them.
     pub files: usize,
+    /// Matches reported, in all files together.
     pub matches: usize,
     /// Files looked into.
     pub searched: usize,
@@ -105,9 +112,10 @@ pub struct SearchSummary {
 
 /// The query's pattern as a regex.
 ///
-/// Errors:
-///     [`FilesError::BadPattern`] for an empty pattern, or one that does not
-///     compile (or would compile too large).
+/// # Errors
+///
+/// [`FilesError::BadPattern`] for an empty pattern, or one that does not
+/// compile (or would compile too large).
 pub fn compile(query: &SearchQuery) -> Result<Regex, FilesError> {
     if query.pattern.is_empty() {
         return Err(FilesError::BadPattern("the pattern is empty".into()));
@@ -166,9 +174,10 @@ fn wanted(rel: &str, include: Option<&GlobSet>, exclude: Option<&GlobSet>) -> bo
 /// Searches `root` for `query`, handing each file's matches to `found` as it
 /// is done, until the walk ends, `cancel` is set or [`MAX_MATCHES`] is reached.
 ///
-/// Errors:
-///     [`FilesError::BadPattern`] for a pattern or glob that does not compile.
-///     Files that cannot be read (gone, binary, too large) are skipped.
+/// # Errors
+///
+/// [`FilesError::BadPattern`] for an empty pattern, or a pattern or glob that does not compile.
+/// Files that cannot be read (gone, binary, too large) are skipped.
 pub fn search(
     root: &Root,
     query: &SearchQuery,

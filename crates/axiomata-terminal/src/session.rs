@@ -52,9 +52,10 @@ const MAX_LINK_BYTES: usize = 256 * 1024;
 const MAX_KEY_BYTES: usize = 64;
 /// How much of a PTY's output one read takes.
 const READ_BYTES: usize = 4096;
-/// The largest screen a session takes, rows and columns: past any display, and a cell grid of this size is a few
+/// The most rows a session's screen takes: with [`MAX_COLS`], past any display, and a cell grid of that size is a few
 /// megabytes — a size a view asks for beyond it is cut to it, never allocated.
 pub const MAX_ROWS: u16 = 1000;
+/// The most columns a session's screen takes; see [`MAX_ROWS`].
 pub const MAX_COLS: u16 = 2000;
 /// The most history lines a session keeps when its starter asks for more.
 pub const MAX_SCROLLBACK: usize = 100_000;
@@ -97,8 +98,9 @@ pub enum SessionError {
 /// How a session starts.
 #[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
-    /// The screen's size; cut to [`MAX_ROWS`] × [`MAX_COLS`].
+    /// The screen's rows; cut to 1–[`MAX_ROWS`].
     pub rows: u16,
+    /// The screen's columns; cut to 1–[`MAX_COLS`].
     pub cols: u16,
     /// The shell; `None` is `$SHELL`, else `/bin/zsh`.
     pub shell: Option<String>,

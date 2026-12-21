@@ -16,3 +16,12 @@ tokio.workspace = true
 [dev-dependencies]
 # Tests run several scripts at once on a runtime of more than one thread.
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+# The documentation lints of the other crates; the rest of clippy's pedantic group is not yet applied here.
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+doc_markdown = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"

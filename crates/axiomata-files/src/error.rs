@@ -15,23 +15,42 @@ pub enum FilesError {
     /// The path breaks a guard: it climbs out, is absolute, is a directory, a
     /// link the root's policy does not allow, or not a regular file.
     #[error("refused {path}: {reason}")]
-    Refused { path: PathBuf, reason: String },
+    Refused {
+        /// The path as the refused action was given it.
+        path: PathBuf,
+        /// Which guard refused it, in words for people.
+        reason: String,
+    },
 
     /// The file does not exist.
     #[error("{path} does not exist")]
-    NotFound { path: PathBuf },
+    NotFound {
+        /// The path as the action was given it.
+        path: PathBuf,
+    },
 
     /// The file or the content to write exceeds the caller's limit.
     #[error("{path} is larger than the {limit}-byte limit")]
-    TooLarge { path: PathBuf, limit: u64 },
+    TooLarge {
+        /// The path as the action was given it.
+        path: PathBuf,
+        /// The caller's limit in bytes.
+        limit: u64,
+    },
 
     /// The file is not UTF-8 text — a binary file, as far as the editor cares.
     #[error("{path} is not valid UTF-8")]
-    NotUtf8 { path: PathBuf },
+    NotUtf8 {
+        /// The path as the action was given it.
+        path: PathBuf,
+    },
 
     /// A write expected a version of the file that is no longer on disk.
     #[error("{path} changed since it was read")]
-    Conflict { path: PathBuf },
+    Conflict {
+        /// The path as the write was given it.
+        path: PathBuf,
+    },
 
     /// A search pattern (or an include/exclude glob) that does not compile.
     #[error("bad search pattern: {0}")]
@@ -40,7 +59,9 @@ pub enum FilesError {
     /// Any other file-system failure, including a missing parent directory.
     #[error("{path}: {source}")]
     Io {
+        /// The path the failing call acted on.
         path: PathBuf,
+        /// The operating system's error.
         #[source]
         source: std::io::Error,
     },

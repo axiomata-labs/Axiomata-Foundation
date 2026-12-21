@@ -1,5 +1,5 @@
-//! TypeScript made JavaScript for QuickJS: only the types go (oxc's TypeScript transform); nothing is lowered, since
-//! QuickJS speaks current JavaScript.
+//! TypeScript made JavaScript for `QuickJS`: only the types go (oxc's TypeScript transform); nothing is lowered, since
+//! `QuickJS` speaks current JavaScript.
 
 use oxc::allocator::Allocator;
 use oxc::codegen::Codegen;

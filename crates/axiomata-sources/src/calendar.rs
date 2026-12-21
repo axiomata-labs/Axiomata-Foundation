@@ -1,7 +1,10 @@
-//! The owner's calendars and reminders, read through EventKit (§8j S2b, Q15/Q16).
-//! Read only. Times come out in the Mac's own time zone as the owner reads them on a clock, and a day goes in as a
-//! date — the system does the time-zone arithmetic, never the caller. A calendar or list the owner closed is never
-//! asked for, and access is only asked for when the owner switches a source on ([`ask`]), never in passing.
+//! The owner's calendars and reminders through `EventKit` (§8j S2b, Q15/Q16): read, and changed only in ways that
+//! can be taken back (§8k Q5: [`create_event`], [`move_event`], [`delete_event`] and the like). Times come out in the
+//! Mac's own time zone as the owner reads them on a clock, and a day goes in as a date — the system does the time-zone
+//! arithmetic, never the caller. A calendar or list the owner closed is never asked for. Access is asked for when the
+//! owner switches a source on ([`ask`]); a call that finds nobody asked yet shows the system's dialog then too, and
+//! one refused or limited stays refused. Off macOS, what would ask `EventKit` fails with
+//! [`CalendarError::Unsupported`].
 
 use std::fmt;
 
@@ -14,16 +17,19 @@ pub const MAX_ITEMS: usize = 200;
 /// The longest text kept of a title, a location or a name.
 const MAX_TEXT_CHARS: usize = 200;
 
-/// Events or reminders: EventKit asks for each apart.
+/// Events or reminders: `EventKit` asks for each apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// The calendars and their events.
     Events,
+    /// The lists of reminders and their reminders.
     Reminders,
 }
 
 /// Whether the owner let this app read a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
+    /// Full access: the app may read (and write) this kind.
     Granted,
     /// Nobody asked yet: [`ask`] shows the system's dialog.
     NotAsked,
@@ -36,8 +42,11 @@ pub enum Status {
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub struct Day {
+    /// The year, as on the Gregorian calendar (2026).
     pub year: i32,
+    /// The month, 1 January … 12 December.
     pub month: u32,
+    /// The day of the month, from 1.
     pub day: u32,
 }
 
@@ -52,8 +61,11 @@ impl fmt::Display for Day {
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub struct Moment {
+    /// The date.
     pub day: Day,
+    /// The hour, 0 … 23.
     pub hour: u32,
+    /// The minute, 0 … 59.
     pub minute: u32,
     /// 1 Monday … 7 Sunday.
     pub weekday: u32,
@@ -62,8 +74,9 @@ pub struct Moment {
 /// A calendar or a list of reminders, for the owner to close one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
-    /// EventKit's identifier: what a closed one is kept as.
+    /// `EventKit`'s identifier: what a closed one is kept as.
     pub id: String,
+    /// Its name, cleaned as [`clean`] does.
     pub title: String,
     /// The account it lives in ("iCloud", "Google", "Auf meinem Mac").
     pub account: String,
@@ -74,7 +87,7 @@ pub struct Collection {
 /// One occurrence of an event (a repeating event is one per occurrence).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
-    /// EventKit's identifier of the event (the same for every occurrence of a repeating one).
+    /// `EventKit`'s identifier of the event (the same for every occurrence of a repeating one).
     pub id: String,
     /// Whether it may be moved or renamed without touching anyone else: a writable calendar, no attendees, no
     /// repetition (§8k Q5).
@@ -85,42 +98,54 @@ pub struct Event {
     pub guests: bool,
     /// Its calendar takes changes.
     pub writable: bool,
+    /// Its title, cleaned as [`clean`] does.
     pub title: String,
+    /// When it starts (an all-day event: its first day's midnight).
     pub start: Moment,
+    /// When it ends (an all-day event: 23:59 on its last day, as `EventKit` keeps it).
     pub end: Moment,
+    /// It takes whole days, without a time.
     pub all_day: bool,
+    /// Where it takes place, cleaned; `None` when it says nowhere.
     pub location: Option<String>,
+    /// The name of its calendar, cleaned; empty when it has none.
     pub calendar: String,
 }
 
 /// When a reminder is due: a day, with a time when it has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
+    /// The day it is due.
     pub day: Day,
     /// 1 Monday … 7 Sunday.
     pub weekday: u32,
+    /// Hour and minute on the owner's clock; `None` when only the day is set.
     pub time: Option<(u32, u32)>,
 }
 
 /// A reminder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reminder {
-    /// EventKit's identifier of the reminder.
+    /// `EventKit`'s identifier of the reminder.
     pub id: String,
+    /// Its title, cleaned as [`clean`] does.
     pub title: String,
+    /// When it is due; `None` without a due date.
     pub due: Option<Due>,
+    /// The name of its list, cleaned; empty when it has none.
     pub list: String,
     /// When it was ticked off; `None` while open.
     pub done: Option<Moment>,
 }
 
+/// What went wrong with a calendar or a list of reminders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CalendarError {
     /// The owner has not let the app read this kind (or took it back in System Settings).
     AccessDenied(Kind),
     /// A question the caller got wrong.
     Invalid(&'static str),
-    /// EventKit did not answer in time.
+    /// `EventKit` did not answer in time.
     TimedOut,
     /// Not on macOS.
     Unsupported,
@@ -128,7 +153,7 @@ pub enum CalendarError {
     NotFound,
     /// The calendar or list takes no changes.
     ReadOnly,
-    /// EventKit refused to save; its own description.
+    /// `EventKit` refused to save; its own description.
     Refused(String),
 }
 
@@ -189,7 +214,8 @@ pub fn collections(kind: Kind) -> Result<Vec<Collection>, CalendarError> {
 ///
 /// # Errors
 ///
-/// [`CalendarError::Invalid`] for no day or more than [`MAX_DAYS`]; [`CalendarError::AccessDenied`] without access.
+/// [`CalendarError::Invalid`] for no day, more than [`MAX_DAYS`] or a `from` that is no date;
+/// [`CalendarError::AccessDenied`] without access.
 pub fn events(from: Day, days: u32, closed: &[String]) -> Result<Vec<Event>, CalendarError> {
     if !(1..=MAX_DAYS).contains(&days) {
         return Err(CalendarError::Invalid("between 1 and 31 days"));
@@ -207,7 +233,8 @@ pub fn events(from: Day, days: u32, closed: &[String]) -> Result<Vec<Event>, Cal
 ///
 /// # Errors
 ///
-/// [`CalendarError::AccessDenied`] without access.
+/// [`CalendarError::AccessDenied`] without access, [`CalendarError::TimedOut`] when `EventKit` does not hand the
+/// reminders over within 15 seconds.
 pub fn open_reminders(closed: &[String]) -> Result<Vec<Reminder>, CalendarError> {
     let mut reminders = imp::reminders(None, closed)?;
     reminders.sort_by_key(|reminder| {
@@ -225,7 +252,7 @@ pub fn open_reminders(closed: &[String]) -> Result<Vec<Reminder>, CalendarError>
 /// # Errors
 ///
 /// [`CalendarError::Invalid`] for no day or more than [`MAX_DONE_DAYS`]; [`CalendarError::AccessDenied`] without
-/// access.
+/// access; [`CalendarError::TimedOut`] as [`open_reminders`].
 pub fn done_reminders(days: u32, closed: &[String]) -> Result<Vec<Reminder>, CalendarError> {
     if !(1..=MAX_DONE_DAYS).contains(&days) {
         return Err(CalendarError::Invalid("between 1 and 7 days"));
@@ -248,7 +275,7 @@ fn valid(day: Day) -> bool {
         && (1..=31).contains(&day.day)
 }
 
-/// `text` on one line, without control characters and what shows nothing, at most [`MAX_TEXT_CHARS`] — as every
+/// `text` on one line, without control characters and what shows nothing, at most 200 characters — as every
 /// title here is told; a name to compare with one of them is cleaned the same way.
 pub fn clean(text: &str) -> String {
     let line: String = text
@@ -288,7 +315,7 @@ pub fn invisible(c: char) -> bool {
     )
 }
 
-/// EventKit's weekday (1 Sunday … 7 Saturday) as 1 Monday … 7 Sunday.
+/// `EventKit`'s weekday (1 Sunday … 7 Saturday) as 1 Monday … 7 Sunday.
 fn weekday(eventkit: i64) -> u32 {
     match eventkit {
         1 => 7,
@@ -331,7 +358,7 @@ mod imp {
 
     /// How long the owner gets to answer the system's dialog.
     const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
-    /// How long EventKit gets to fetch reminders.
+    /// How long `EventKit` gets to fetch reminders.
     const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
     fn entity(kind: Kind) -> EKEntityType {
@@ -433,7 +460,7 @@ mod imp {
         }
     }
 
-    /// Every calendar of `kind` but the `closed` ones. Never `nil`: to EventKit that would mean all of them.
+    /// Every calendar of `kind` but the `closed` ones. Never `nil`: to `EventKit` that would mean all of them.
     fn open_calendars(
         store: &EKEventStore,
         kind: Kind,

@@ -113,8 +113,11 @@ impl Drop for Slot<'_> {
 /// it runs in turn, each taking the previous one's output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatterSpec {
+    /// The name the overrides in `lsp.json` and a [`Formatted`] use for it.
     pub id: &'static str,
+    /// The language ids it formats.
     pub languages: &'static [&'static str],
+    /// The command lines, program first, with placeholders such as [`FILE_PLACEHOLDER`] in the arguments.
     pub steps: &'static [&'static [&'static str]],
 }
 
@@ -223,20 +226,39 @@ pub const FORMATTERS: &[FormatterSpec] = &[
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Formatted {
     /// The formatted text.
-    Done { formatter: String, text: String },
+    Done {
+        /// The formatter's id.
+        formatter: String,
+        /// The text after the last step.
+        text: String,
+    },
     /// No formatter for this language, or it is turned off: the page asks the language server.
     None,
     /// The formatter is not installed: the page asks the language server, and says so if that has none.
-    Missing { formatter: String },
+    Missing {
+        /// The formatter's id.
+        formatter: String,
+    },
     /// The formatter refused (a syntax error, say): what it said.
-    Failed { formatter: String, message: String },
+    Failed {
+        /// The formatter's id.
+        formatter: String,
+        /// What the formatter wrote to its error output (cut short), or why the run failed or was not started.
+        message: String,
+    },
 }
 
 /// Formats `text`, the content of `rel` in `root`, with its language's formatter.
 ///
-/// Errors:
-///     [`FilesError::Refused`] for a path the root does not allow;
-///     [`FilesError::Io`] when a formatter cannot be started.
+/// # Errors
+///
+/// [`FilesError::Refused`] for a path the root does not allow;
+/// [`FilesError::Io`] if the file's folder does not exist, or a formatter cannot be started or waited on.
+///
+/// # Panics
+///
+/// Never: every step of the built-in table names a program, and an override's command is used only when it is not
+/// empty.
 pub fn format(
     root: &Root,
     rel: &str,

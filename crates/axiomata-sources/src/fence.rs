@@ -11,7 +11,7 @@ pub enum Baseline {
     /// Anything outside the home folder: the system, other users, mounted volumes.
     OutsideHome,
     /// `~/Library`: the Keychain, browser profiles, Messages' `chat.db`, Mail's own store, every app's private data.
-    /// What lives there is read through the system's own interfaces (EventKit, Mail), never as files.
+    /// What lives there is read through the system's own interfaces (`EventKit`, Mail), never as files.
     Library,
     /// Hidden files and folders (`~/.ssh`, `~/.aws`, `~/.config`, `.env`, the apps' own `~/.lirvel`, `~/.axiomata`,
     /// `~/.glut`, `~/.hauch`): where programs keep their keys and settings.

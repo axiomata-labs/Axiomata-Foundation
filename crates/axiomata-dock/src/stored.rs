@@ -24,7 +24,7 @@ impl Layout {
     ///
     /// # Panics
     ///
-    /// Never: the tree holds strings, finite numbers (every size passes [`sizes::normalize`]) and JSON values, which
+    /// Never: the tree holds strings, finite numbers (every size is normalised on the way in) and JSON values, which
     /// all serialise. Should that ever change, a loud failure beats storing an empty row that reads back as lost work.
     #[must_use]
     pub fn to_stored(&self) -> String {

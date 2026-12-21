@@ -344,6 +344,7 @@ pub struct Message {
 pub struct Sent {
     /// The one recipient's address.
     pub to: String,
+    /// The subject on one line, as Mail gave it back.
     pub subject: String,
 }
 

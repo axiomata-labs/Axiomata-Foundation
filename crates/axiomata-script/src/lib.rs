@@ -3,7 +3,7 @@
 //! instead of riding along in every later step. Started as Glut's code mode (`../Axiomata-Glut`, `codemode.rs`, after
 //! Pi's); planned in `docs/plans/plugins.md` and Lirvel's `companion.md` §8x.
 //!
-//! * **QuickJS through `rquickjs`**: the script is the body of an async function, so `await` and `return` work at the
+//! * **`QuickJS` through `rquickjs`**: the script is the body of an async function, so `await` and `return` work at the
 //!   top. TypeScript loses its types first (oxc). No Node, no `fetch`, no `require`, no file system, no timers but
 //!   `wait(seconds)` ([`Limits::max_wait`]), which the host may cut short ([`Nudge`]) — the only way out is
 //!   `tools.<name>(args)`.
@@ -52,12 +52,12 @@ const TICK: Duration = Duration::from_millis(50);
 /// Ticks in a row with no call open, no wait running and nothing happening before a script counts as waiting for
 /// nothing: a script that can go on is polled at once when its call returns, so two quiet ticks are no slow script.
 const QUIET_TICKS: u32 = 2;
-/// The stack QuickJS may use: a thread running [`run`] needs this and its own frames, so at least 1 MiB.
+/// The stack `QuickJS` may use: a thread running [`run`] needs this and its own frames, so at least 1 MiB.
 const JS_STACK_BYTES: usize = 256 * 1024;
 /// The line that stands for output dropped once the buffer is full.
 const DROPPED: &str = "[… more output dropped: the script printed too much]";
 
-/// The JavaScript a script gets: what QuickJS offers **but regular expressions** (see the crate's documentation).
+/// The JavaScript a script gets: what `QuickJS` offers **but regular expressions** (see the crate's documentation).
 type Intrinsics = (
     intrinsic::Date,
     intrinsic::Eval,
@@ -73,7 +73,7 @@ type Intrinsics = (
 /// The language a script is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Language {
-    /// JavaScript as QuickJS runs it.
+    /// JavaScript as `QuickJS` runs it.
     #[default]
     JavaScript,
     /// TypeScript: its types are removed before it runs; nothing else changes.

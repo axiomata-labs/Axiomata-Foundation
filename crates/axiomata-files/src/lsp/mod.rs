@@ -14,15 +14,25 @@
 //! **What the page may send is limited here, not in the page** (security review
 //! of ED6.1): only the methods the editor's client speaks ([`ALLOWED_METHODS`])
 //! and answers to the server's own requests pass, so a compromised webview
-//! cannot make a server run its own commands (`workspace/executeCommand` and
-//! the like). The one exception is a code action's command (ED6.7, L18): it
-//! passes only as an echo of a command the server itself offered in its answer
-//! to the latest `textDocument/codeAction` — read here, like the location
-//! answers — and each offer only once. A `codeAction/resolve` answer offers
-//! nothing: the page chooses what is resolved, and a server that echoes it back
-//! would otherwise "offer" whatever the page made up (ED6.7 security review). Every message, open and close must name the page that started
-//! the server; at most [`MAX_SERVERS`] run at once, and another page restarts a
-//! server at most every [`RESTART_MIN`].
+//! cannot send a server `workspace/executeCommand` and the like. The one
+//! exception is a code action's command (ED6.7, L18): it passes only as an echo
+//! of a command the server itself offered in its answer to the latest
+//! `textDocument/codeAction` — read here, like the location answers — and each
+//! offer only once. A `codeAction/resolve` answer offers nothing: the page
+//! chooses what is resolved, and a server that echoes it back would otherwise
+//! "offer" whatever the page made up (ED6.7 security review).
+//!
+//! What this does not limit: the filter goes by method name, so the page's
+//! `initialize` (its `initializationOptions` and workspace folders) and its
+//! answers to the server's requests, `workspace/configuration` among them, reach
+//! the server as the page wrote them. A server whose settings name a command to
+//! run (a build or check command) runs what a compromised page put there — no
+//! more than such a page could reach by writing a build script into the root,
+//! but not nothing.
+//!
+//! Every message, open and close must name the page that started the server; at
+//! most [`MAX_SERVERS`] run at once, and another page restarts a server at most
+//! every [`RESTART_MIN`].
 //!
 //! Every start names the page asking (a token the page picks once per load).
 //! The same page starting a server that already runs gets the running one —
@@ -133,16 +143,27 @@ pub const RESTART_MIN: Duration = Duration::from_secs(2);
 pub enum Started {
     /// Running: its handle, its id, and the root folder (the client's `rootUri`).
     Running {
+        /// The handle the page names the server by in every later call.
         handle: u64,
+        /// The server's id in the table.
         server: String,
+        /// The root's canonical folder, the server's working directory.
         root_path: PathBuf,
     },
     /// No server for this language, or none in this kind of root.
     None,
     /// Turned off in `~/.axiomata/lsp.json`.
-    Disabled { server: String },
+    Disabled {
+        /// The server's id in the table.
+        server: String,
+    },
     /// Not installed: how to get it (the quiet hint, L10).
-    Missing { server: String, install: String },
+    Missing {
+        /// The server's id in the table.
+        server: String,
+        /// How to install it, or which program of the override was not found.
+        install: String,
+    },
 }
 
 struct Server {
@@ -246,6 +267,10 @@ impl LspHost {
     }
 
     /// [`LspHost::new`] with another idle limit (tests).
+    ///
+    /// # Panics
+    ///
+    /// If the operating system cannot start the thread that shuts idle servers down.
     pub fn with_idle_limit(
         overrides_file: PathBuf,
         search: Vec<PathBuf>,
@@ -270,8 +295,15 @@ impl LspHost {
     /// messages to `sink` — or returns the one this page already runs there
     /// (then `sink` is not used; the page's first sink still gets everything).
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] when the program cannot be started.
+    /// # Errors
+    ///
+    /// [`FilesError::Refused`] if the override file cannot be read or parsed, another page restarts the server
+    /// within [`RESTART_MIN`] of its last start, or [`MAX_SERVERS`] already run; [`FilesError::Io`] when the
+    /// program or the thread reading its output cannot be started.
+    ///
+    /// # Panics
+    ///
+    /// Never: the server's stdin and stdout are always piped, so both are there to take.
     pub fn start(
         &self,
         root_id: &str,
@@ -406,11 +438,12 @@ impl LspHost {
 
     /// Sends one JSON message from `page` to a running server it started.
     ///
-    /// Errors:
-    ///     [`FilesError::Refused`] for a message over [`framing::MAX_MESSAGE_BYTES`],
-    ///     one that is not a JSON object, a method outside [`ALLOWED_METHODS`], a
-    ///     server that is not running or not this page's; [`FilesError::Io`] when
-    ///     writing fails.
+    /// # Errors
+    ///
+    /// [`FilesError::Refused`] for a message over [`framing::MAX_MESSAGE_BYTES`],
+    /// one that is not a JSON object, a method outside [`ALLOWED_METHODS`], a
+    /// server that is not running or not this page's, a command the server did not offer, or a location or
+    /// code-action request while too many answers are pending; [`FilesError::Io`] when writing fails.
     pub fn send(&self, handle: u64, page: &str, message: &str) -> Result<(), FilesError> {
         if message.len() > framing::MAX_MESSAGE_BYTES {
             return Err(refused(handle, "a message larger than the limit"));
@@ -484,10 +517,11 @@ impl LspHost {
     /// location answer (L11) — read-only, a regular file reached without any
     /// symbolic link, at most `max_bytes`, UTF-8.
     ///
-    /// Errors:
-    ///     [`FilesError::Refused`] for a path the server did not name, a link or
-    ///     not a regular file; [`FilesError::TooLarge`], [`FilesError::NotUtf8`],
-    ///     [`FilesError::Io`] as for any read.
+    /// # Errors
+    ///
+    /// [`FilesError::Refused`] for a path the server did not name, a link or
+    /// not a regular file; [`FilesError::TooLarge`], [`FilesError::NotUtf8`],
+    /// [`FilesError::Io`] as for any read.
     pub fn read_foreign(
         &self,
         handle: u64,

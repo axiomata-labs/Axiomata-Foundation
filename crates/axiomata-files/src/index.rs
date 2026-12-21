@@ -38,6 +38,7 @@ const SKIPPED_DIRS: [&str; 2] = ["node_modules", "target"];
 /// Every file of a root by its relative path, `/`-separated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileIndex {
+    /// The relative paths, sorted.
     pub files: Vec<String>,
     /// More than [`MAX_INDEX`] files: the rest is left out.
     pub truncated: bool,
@@ -45,9 +46,10 @@ pub struct FileIndex {
 
 /// Walks `root` for its files. A root that gives out a single file has just that one.
 ///
-/// Errors:
-///     none today — an unreadable entry is skipped rather than failing the walk;
-///     the `Result` keeps room for a root that cannot be walked at all.
+/// # Errors
+///
+/// None today — an unreadable entry is skipped rather than failing the walk;
+/// the `Result` keeps room for a root that cannot be walked at all.
 pub fn index_files(root: &Root) -> Result<FileIndex, FilesError> {
     if let Some(only) = root.only_file() {
         let files = only

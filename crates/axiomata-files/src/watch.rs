@@ -8,7 +8,7 @@
 //!   ours, an agent's, most editors' — renames a new file over the old one,
 //!   and a watch on the old inode would go silent after the first save.
 //! * **Changes are judged by content, not by event.** File-system events
-//!   come in bursts (FSEvents reports a rename-over as a delete plus a
+//!   come in bursts (`FSEvents` reports a rename-over as a delete plus a
 //!   create). Each burst is debounced for [`DEBOUNCE`], then the file's
 //!   [`Version`] is compared with the last one seen: a new version is
 //!   `modified`, a vanished file `deleted`, a returned one `created`, and an
@@ -41,8 +41,11 @@ pub const DEBOUNCE: Duration = Duration::from_millis(150);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChangeKind {
+    /// The file is there with a new version.
     Modified,
+    /// The file is gone, or no longer passes its root's guard.
     Deleted,
+    /// The file is there again after it was gone, or for the first time.
     Created,
 }
 
@@ -51,7 +54,9 @@ pub enum ChangeKind {
 pub struct Change {
     /// The root id the file was watched under, as the subscriber passed it.
     pub root: String,
+    /// The file's path in the root, as the subscriber passed it.
     pub rel: String,
+    /// What happened to it.
     pub kind: ChangeKind,
     /// The version now on disk; `None` once the file is gone (or no longer
     /// passes its root's guard, which to a reader is the same thing).
@@ -91,8 +96,9 @@ impl FileWatcher {
     /// Starts the watcher. `on_change` runs on a background thread, once per
     /// settled change; keep it short (hand the change to an event channel).
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] if the OS watcher cannot be created.
+    /// # Errors
+    ///
+    /// [`FilesError::Io`] if the OS watcher or the thread that settles its events cannot be created.
     pub fn new(on_change: impl Fn(Change) + Send + 'static) -> Result<Self, FilesError> {
         let state = Arc::new(Mutex::new(State::default()));
         let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
@@ -123,9 +129,11 @@ impl FileWatcher {
     /// file need not exist yet (a `created` then follows its first write),
     /// but its parent directory must.
     ///
-    /// Errors:
-    ///     every guard failure of [`Root::resolve`], and [`FilesError::Io`] if
-    ///     the directory cannot be watched.
+    /// # Errors
+    ///
+    /// Every guard failure of [`Root::resolve`] (including [`FilesError::Io`] for a missing parent directory), those
+    /// of reading the file's current version ([`FilesError::TooLarge`] over [`MAX_READ_BYTES`](crate::MAX_READ_BYTES),
+    /// say), and [`FilesError::Io`] if the directory cannot be watched.
     pub fn watch(&self, root_id: &str, root: &Root, rel: &str) -> Result<(), FilesError> {
         let key = (root_id.to_string(), rel.to_string());
         let target = root.resolve(rel)?;
@@ -238,7 +246,7 @@ fn settle_loop(
 }
 
 /// Re-reads every subscription touched by `paths` — by its own path, or by
-/// an event on its directory as a whole (FSEvents coalesces sometimes) — and
+/// an event on its directory as a whole (`FSEvents` coalesces sometimes) — and
 /// returns what really changed.
 ///
 /// The state lock is held only to take a snapshot and to write the result
@@ -326,7 +334,7 @@ mod tests {
         (watcher, rx)
     }
 
-    /// The next change, generous enough for FSEvents' own latency.
+    /// The next change, generous enough for `FSEvents`' own latency.
     fn next(rx: &Receiver<Change>) -> Change {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("expected a change")

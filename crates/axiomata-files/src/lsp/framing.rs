@@ -19,9 +19,10 @@ pub fn encode(message: &str) -> Vec<u8> {
 /// Reads the next message from a server's stdout; `Ok(None)` at the end of the
 /// stream.
 ///
-/// Errors:
-///     `InvalidData` for a header block without a usable `Content-Length`, a
-///     length over [`MAX_MESSAGE_BYTES`], or a body that is not UTF-8.
+/// # Errors
+///
+/// `InvalidData` for a header block without a usable `Content-Length`, a
+/// length over [`MAX_MESSAGE_BYTES`], or a body that is not UTF-8.
 pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut length: Option<usize> = None;
     let mut line = String::new();

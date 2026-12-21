@@ -1,8 +1,8 @@
-//! The second way into the owner's photos: Apple's PhotoKit, taken only when the library's own stores are of a form
+//! The second way into the owner's photos: Apple's `PhotoKit`, taken only when the library's own stores are of a form
 //! not known or not where they were (a newer Photos, [`PhotoError::UnknownFormat`]) — never while Photos is still
 //! sorting a library it knows ([`PhotoError::NotIndexed`]). It reads days, kinds, favourites and albums — never the
 //! words of Photos' search, which only the stores know: a read by words fails as [`PhotoError::NoWords`], so nothing
-//! is guessed. PhotoKit leaves out hidden pictures, the trash and the takes of a burst Photos does not show; a closed
+//! is guessed. `PhotoKit` leaves out hidden pictures, the trash and the takes of a burst Photos does not show; a closed
 //! album's pictures are left out here as there, and a screenshot unless asked for — by its mark or by Photos' album of
 //! them. It knows no place names, so none is told, and it cannot tell a document or a passport from a photo: those
 //! the stores' read leaves out may come along here. macOS asks the owner once whether the app may see the photos —
@@ -243,7 +243,7 @@ fn ids_in(result: &PHFetchResult<PHAsset>) -> HashSet<String> {
 }
 
 /// What a fetch takes: the days of `query` (any day without one), the newest first, only the owner's own library.
-/// Hidden pictures and the takes of a burst stay out as PhotoKit leaves them out by default — said here again, so no
+/// Hidden pictures and the takes of a burst stay out as `PhotoKit` leaves them out by default — said here again, so no
 /// change of a default lets them in.
 fn options(query: Option<&Query>, favorites: bool) -> Retained<PHFetchOptions> {
     let mut parts = Vec::new();
@@ -296,7 +296,7 @@ fn count<T: objc2::Message>(result: &PHFetchResult<T>) -> usize {
     unsafe { result.count() }
 }
 
-/// Photos' own id of a picture: the first part of PhotoKit's ("UUID/L0/001"), as the stores and `show` know it.
+/// Photos' own id of a picture: the first part of `PhotoKit`'s ("UUID/L0/001"), as the stores and `show` know it.
 fn id_of(asset: &PHAsset) -> String {
     // SAFETY: a property of a fetched asset.
     let id = unsafe { asset.localIdentifier() }.to_string();

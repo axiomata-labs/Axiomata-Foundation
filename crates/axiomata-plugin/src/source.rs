@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::{MANIFEST, WASM};
 use crate::{Error, Result};
 
-/// The most a manifest and a component may weigh when fetched.
+/// The most a manifest may weigh when fetched or read.
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// The most a component may weigh: it is translated into machine code before the user is asked, which takes time
-/// and memory with its size. A plugin with QuickJS inside weighs 1.4 MiB.
+/// and memory with its size. A plugin with `QuickJS` inside weighs 1.4 MiB.
 pub(crate) const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
 /// GitHub's answer about a release, which lists every asset.
 const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
@@ -30,16 +30,34 @@ pub const OURS: &str = "axiomata-labs";
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Source {
     /// The newest release of `owner/repo` on GitHub.
-    GitHub { owner: String, repo: String },
+    GitHub {
+        /// The account that owns the repository.
+        owner: String,
+        /// The repository's name.
+        repo: String,
+    },
     /// A release's `plugin.json` at an HTTPS address; `plugin.wasm` beside it.
-    Address { url: String },
+    Address {
+        /// The address of `plugin.json`: HTTPS, with no user, password, query or fragment.
+        url: String,
+    },
     /// A folder holding `plugin.json` and `plugin.wasm`, while a plugin is being written.
-    Folder { path: PathBuf },
+    Folder {
+        /// The folder's full path, its links resolved where it exists.
+        path: PathBuf,
+    },
 }
 
 impl Source {
     /// Reads what the user typed: `owner/repo`, `https://github.com/owner/repo`, an HTTPS address of a
     /// `plugin.json`, or a folder (absolute, under `~`, or starting with `./` or `../`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Source`] when the text is none of these. Among them: an `http://` address; an HTTPS address that does
+    /// not read, has no host, carries a user, a password, a query or a fragment, or does not end in `/plugin.json`; an
+    /// owner or repository name that is not 1–100 ASCII letters, digits, `-`, `_` and `.`, or starts with `.`; a folder
+    /// under `~` while no home folder is known; a folder path that cannot be made absolute.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         if let Some(rest) = text.strip_prefix("https://github.com/") {

@@ -4,8 +4,9 @@
 //! found on `PATH` (plus the usual install places, because an app started from
 //! the Finder does not inherit a shell's `PATH`), and overrides from a file
 //! only Rust reads — `~/.axiomata/lsp.json`, which no command writes. The
-//! editor's own settings, which the webview does write, never name a program
-//! to start.
+//! editor's own settings, which the webview does write, never name the program
+//! to start (what a started server is told by the page is the module above's
+//! concern).
 //!
 //! One server can serve several languages (TypeScript, JavaScript and TSX
 //! share one); a server is identified by its own id, and the host runs one per
@@ -136,7 +137,10 @@ pub enum Override {
     /// `false` turns the server off.
     Enabled(bool),
     /// `{"command": ["bin", "arg", …]}` replaces the table's command lines.
-    Command { command: Vec<String> },
+    Command {
+        /// The program first, then its arguments.
+        command: Vec<String>,
+    },
 }
 
 /// The override file: `{"servers": {"<server id>": false | {"command": [...]}},
@@ -152,6 +156,10 @@ pub struct Overrides {
 
 impl Overrides {
     /// Reads the file; missing means none, unreadable is an error string for the hint.
+    ///
+    /// # Errors
+    ///
+    /// A message naming `path` if the file exists but cannot be read or is not JSON of the shape above.
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -177,17 +185,25 @@ impl Overrides {
 pub enum Resolution {
     /// Found: the server's id, the program's absolute path, and its arguments.
     Found {
+        /// The server's id in the table.
         server: &'static str,
+        /// The program's absolute path.
         program: PathBuf,
+        /// The arguments it is started with.
         args: Vec<String>,
     },
     /// The table has no server for this language.
     NoServer,
     /// Turned off in the override file.
-    Disabled { server: &'static str },
+    Disabled {
+        /// The server's id in the table.
+        server: &'static str,
+    },
     /// Not installed (or the override's program is not there): how to get it.
     Missing {
+        /// The server's id in the table.
         server: &'static str,
+        /// How to install it, or which program of the override was not found.
         install: String,
     },
 }
@@ -195,6 +211,10 @@ pub enum Resolution {
 /// Resolves `language` against the table, the overrides and the file system.
 ///
 /// `search` is where programs are looked for, in order (see [`search_path`]).
+///
+/// # Panics
+///
+/// Never: every command line in [`SERVERS`] names a program.
 pub fn resolve(language: &str, overrides: &Overrides, search: &[PathBuf]) -> Resolution {
     let Some(spec) = spec_for(language) else {
         return Resolution::NoServer;

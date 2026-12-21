@@ -8,10 +8,15 @@ package axiomata:plugin@0.1.0;
 
 /// Lines for the app's log, shown with the plugin's name.
 interface log {
+    /// How much a line matters.
     enum level {
+        /// Detail for whoever builds the plugin.
         debug,
+        /// What happened, in the ordinary course.
         info,
+        /// Something went wrong but the plugin goes on.
         warn,
+        /// Something failed.
         error,
     }
 
@@ -44,33 +49,51 @@ interface storage {
 /// Building blocks of a plugin's page. A plugin never draws itself: it describes the page, the app draws it in its
 /// own look, and what the user does comes back as an event.
 interface ui {
+    /// A button; a click comes back as `action.clicked` with its `id`.
     record button {
+        /// Names the button in the event its click brings.
         id: string,
+        /// The words on the button.
         label: string,
         /// The one action that matters most on the page.
         primary: bool,
     }
 
+    /// An on/off switch; a change comes back as `action.switched` with its `id` and new state.
     record switch {
+        /// Names the switch in the event its change brings.
         id: string,
+        /// The words beside the switch.
         label: string,
+        /// Whether it is on now.
         on: bool,
     }
 
+    /// A line of text the user types into; its value comes with every event in `event.fields`.
     record field {
+        /// Names the field in `event.fields`.
         id: string,
+        /// The words above the field.
         label: string,
+        /// The text in the field now.
         value: string,
+        /// Shown greyed while the field is empty.
         placeholder: string,
     }
 
+    /// One option out of several; a pick comes back as `action.chosen` with its `id` and the option's index.
     record choice {
+        /// Names the choice in the event a pick brings.
         id: string,
+        /// The words above the options.
         label: string,
+        /// The options, in the order shown.
         options: list<string>,
+        /// The index of the option chosen now, none if none is.
         chosen: option<u32>,
     }
 
+    /// A picture on the page.
     record picture {
         /// PNG or JPEG, at most 4 MiB.
         bytes: list<u8>,
@@ -78,6 +101,7 @@ interface ui {
         description: string,
     }
 
+    /// One building block of a page.
     variant block {
         /// A card with a title; its children inside.
         card(string),
@@ -85,36 +109,52 @@ interface ui {
         row,
         /// Its children as the rows of a list.
         %list,
+        /// Plain text.
         text(string),
         /// Quieter text: a hint, a count.
         note(string),
+        /// A picture.
         picture(picture),
+        /// A button.
         button(button),
+        /// An on/off switch.
         switch(switch),
+        /// A line to type into.
         field(field),
+        /// One option out of several.
         choice(choice),
     }
 
     /// One block; `parent` is the index of the block it sits in (a card, a row or a list), none for the page itself.
     /// A parent comes before its children.
     record node {
+        /// The index in `page.nodes` of the block this one sits in; none at the top of the page.
         parent: option<u32>,
+        /// What this node shows.
         block: block,
     }
 
+    /// A whole page: its blocks as a flat list, each pointing at its parent.
     record page {
+        /// The blocks, every parent before its children.
         nodes: list<node>,
     }
 
+    /// What the user did on the page.
     variant action {
+        /// A button was clicked: its `id`.
         clicked(string),
+        /// A switch was turned: its `id` and whether it is on now.
         switched(tuple<string, bool>),
+        /// An option was picked: the choice's `id` and the option's index.
         chosen(tuple<string, u32>),
     }
 
     /// What the user did, with every field's value at that moment (id, value): a click on "Add" brings what was typed.
     record event {
+        /// What was done.
         action: action,
+        /// Every field on the page as (id, value).
         fields: list<tuple<string, string>>,
     }
 }

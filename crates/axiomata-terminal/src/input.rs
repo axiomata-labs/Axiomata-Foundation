@@ -180,9 +180,9 @@ pub fn takes_key(press: &KeyPress<'_>, typing: bool) -> bool {
 /// ([`takes_key`] is `false`), or Ctrl with a character that has no control byte outside the kitty protocol.
 ///
 /// Covers what a full-screen TUI tells apart (`TUI0b`): modifiers on cursor, editing and F-keys in xterm's
-/// `CSI 1 ; m X` / `CSI n ; m ~` form, the cursor keys' application mode, F1–F12, Shift/Alt/Ctrl with Enter, Tab and Backspace, Ctrl
-/// with letters and the C0 symbols, and the kitty protocol's disambiguated `CSI code ; m u` for the presses the legacy
-/// encoding cannot tell apart.
+/// `CSI 1 ; m X` / `CSI n ; m ~` form, the cursor keys' application mode, F1–F12, Shift/Alt/Ctrl with Enter, Tab and
+/// Backspace, Ctrl with letters and the C0 symbols, and the kitty protocol's disambiguated `CSI code ; m u` for the
+/// presses the legacy encoding cannot tell apart.
 ///
 /// Option is Alt only where it composes nothing (D2 in `docs/plans/terminal-tui.md`): on a German Mac layout it types
 /// `@ { } [ ] | \`, so Option+L stays `@`; Option+B (which gives `∫`) is not Alt either — only a key whose character

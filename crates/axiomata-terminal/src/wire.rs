@@ -31,8 +31,9 @@ pub struct Frame {
     pub whole: bool,
     /// One entry per screen row: the row's cells where it changed since the previous frame, `None` where it did not.
     pub rows: Vec<Option<Vec<Cell>>>,
-    /// Where the cursor stands, 0-based.
+    /// The cursor's row, 0-based.
     pub cursor_row: u16,
+    /// The cursor's column, 0-based.
     pub cursor_col: u16,
     /// Whether pasted text is wrapped in `ESC [200~ … ESC [201~`.
     pub bracketed_paste: bool,
@@ -49,8 +50,9 @@ pub struct Frame {
     /// once the history is full.
     #[serde(default)]
     pub history_pushed: u64,
-    /// Whether the cursor is shown (`?25`) and its shape (DECSCUSR, 0–6).
+    /// Whether the cursor is shown (`?25`).
     pub cursor_visible: bool,
+    /// The cursor's shape as DECSCUSR set it (0–6, 0 the terminal's default).
     pub cursor_shape: u8,
     /// Which mouse events beyond the wheel the program asked for.
     pub mouse_tracking: MouseTracking,
@@ -93,10 +95,13 @@ pub struct KeyInput {
     pub key: String,
     /// `KeyboardEvent.code`: which key it is on the keyboard (`KeyA`).
     pub code: String,
-    /// The modifiers held.
+    /// Ctrl held.
     pub ctrl: bool,
+    /// Alt (Option) held.
     pub alt: bool,
+    /// Shift held.
     pub shift: bool,
+    /// ⌘ (Meta) held.
     pub meta: bool,
     /// `AltGr` elsewhere: every character is left to the text input.
     pub typing: bool,
@@ -123,12 +128,15 @@ pub struct MouseInput {
     pub kind: MouseInputKind,
     /// The DOM button: 0 left, 1 middle, 2 right.
     pub button: u8,
-    /// The modifiers held.
+    /// Shift held.
     pub shift: bool,
+    /// Alt (Option) held.
     pub alt: bool,
+    /// Ctrl held.
     pub ctrl: bool,
-    /// The cell, 0-based; outside the screen when the pointer left it while dragging.
+    /// The cell's row, 0-based; outside the screen when the pointer left it while dragging.
     pub row: i32,
+    /// The cell's column, 0-based; outside the screen like [`Self::row`].
     pub col: i32,
 }
 

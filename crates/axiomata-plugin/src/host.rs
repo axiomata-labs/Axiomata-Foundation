@@ -33,7 +33,7 @@ const MAX_KEYS: usize = 4096;
 const MAX_LINE_CHARS: usize = 2000;
 const MAX_LINES_PER_CALL: u32 = 100;
 /// What a plugin's component may hold: instances, tables and memories — generous for a component of a few core
-/// modules (a JavaScript plugin brings QuickJS and its libc) — and the elements of all its tables together.
+/// modules (a JavaScript plugin brings `QuickJS` and its libc) — and the elements of all its tables together.
 const MAX_INSTANCES: usize = 64;
 const MAX_TABLES: usize = 64;
 const MAX_MEMORIES: usize = 8;

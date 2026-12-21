@@ -18,7 +18,7 @@
 //! | Ctrl+Home/End           | ⌘Home/End        | document start/end  |
 //! | Ctrl+↑/↓                | (nothing)        | not an editor key   |
 //! | Ctrl+Shift+[ / ]        | ⌥⌘[ / ⌥⌘]        | fold / unfold here  |
-//! | Ctrl+<other>            | ⌘<other>         | the same shortcut   |
+//! | Ctrl+*any other*        | ⌘*any other*     | the same shortcut   |
 //! | Home/End, Alt+↑/↓       | as they are      | line start/end, move lines |
 //!
 //! Fold has its own pair because Ctrl+Alt+[ is what AltGr+8 sends on a German layout and must stay typing. While Vi

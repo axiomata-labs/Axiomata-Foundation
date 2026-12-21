@@ -1,7 +1,7 @@
 //! A plugin's page, checked before the app draws it: its size, its tree, its pictures. What a plugin hands the host
 //! in one call is bounded before it is copied — wasmtime counts every byte against the store's hostcall fuel
-//! ([`MAX_TRANSFER_BYTES`] in `host.rs`), also where a thousand strings of a page point at the same buffer — so the
-//! page checked here is at most that large.
+//! (`MAX_TRANSFER_BYTES` in `host.rs`), also where a thousand strings of a page point at the
+//! same buffer — so the page checked here is at most that large.
 
 use crate::bindings::axiomata::plugin::ui;
 

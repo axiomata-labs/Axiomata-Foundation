@@ -31,9 +31,8 @@ impl PtyWriter {
 /// Owns the PTY master (for resizing and cloning readers) and the writer
 /// half (for input). Reading is deliberately *not* owned by this struct —
 /// `portable_pty`'s reader blocks, and the right threading model depends on
-/// the caller: a raw stdin/stdout relay thread in the `term-poc` binary
-/// today, a background thread streaming to a Tauri `Channel` from
-/// Checkpoint 1 on. See [`PtySession::try_clone_reader`].
+/// the caller (with feature `pty`, the `session` module runs it on a reader
+/// thread of its own). See [`PtySession::try_clone_reader`].
 ///
 /// Dropping a `PtySession` kills the shell process, so a session never
 /// outlives its owner as an orphaned background process (e.g. if the
@@ -92,6 +91,12 @@ impl PtySession {
     /// duller, approximated colours by default. Real terminal emulators
     /// with truecolor support (Ghostty, Kitty, iTerm2, Alacritty, …) all set
     /// this themselves, unprompted.
+    ///
+    /// # Errors
+    ///
+    /// An [`io::ErrorKind::NotFound`] error when `cwd_override` is not an existing directory; otherwise the
+    /// `portable_pty` error, wrapped as [`io::ErrorKind::Other`], when no PTY can be opened, the shell cannot be
+    /// started, or the PTY's writer cannot be taken.
     pub fn spawn(
         rows: u16,
         cols: u16,
@@ -157,11 +162,15 @@ impl PtySession {
 
     /// Writes input bytes (already translated to the right escape bytes, if
     /// any) to the shell.
+    ///
+    /// # Errors
+    ///
+    /// The PTY's error, as [`PtyWriter::write`] returns it.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.write(bytes)
     }
 
-    /// A handle that writes to the same PTY (TUI0b): a write blocks while the program does not read its input, so a
+    /// A handle that writes to the same PTY (`TUI0b`): a write blocks while the program does not read its input, so a
     /// caller holding a lock others need writes through this after letting the lock go.
     pub fn writer(&self) -> PtyWriter {
         self.writer.clone()
@@ -169,6 +178,10 @@ impl PtySession {
 
     /// Resizes the PTY, so the shell and any full-screen program running in
     /// it can react (`SIGWINCH`).
+    ///
+    /// # Errors
+    ///
+    /// The `portable_pty` error, wrapped as [`io::ErrorKind::Other`], when the PTY refuses the new size.
     pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         self.master
             .resize(PtySize {
@@ -229,7 +242,11 @@ impl PtySession {
     ///
     /// Separate from the struct's own I/O because `portable_pty`'s reader is
     /// blocking: the caller decides how to consume it, typically on a
-    /// dedicated thread (see `term-poc`'s stdout relay).
+    /// dedicated thread (as the `session` module's reader thread does).
+    ///
+    /// # Errors
+    ///
+    /// The `portable_pty` error, wrapped as [`io::ErrorKind::Other`], when the PTY's master cannot be cloned.
     pub fn try_clone_reader(&self) -> io::Result<Box<dyn Read + Send>> {
         self.master.try_clone_reader().map_err(io::Error::other)
     }
@@ -246,10 +263,9 @@ impl Drop for PtySession {
     /// agent harness, `vim`) may take its time, and a grandchild holding the
     /// pty open can stretch it further.
     ///
-    /// That matters because of *where* this runs. The Tauri app drops a
-    /// session from `terminal_close`, a synchronous command — and synchronous
-    /// Tauri commands run on the main thread. A slow child therefore froze the
-    /// entire window, with no way to close the pane that caused it (owner
+    /// That matters because of *where* this runs. An app may drop a session
+    /// on its main thread (Axiomata-OS did so from a synchronous command). A
+    /// slow child therefore froze the entire window, with no way to close the pane that caused it (owner
     /// report, M7.2: three agents open, dragging a pane, beachball). The same
     /// blocking wait is the likeliest cause of the "environment-level
     /// pty-teardown hang" that `with_watchdog` was written to survive.
@@ -342,9 +358,9 @@ mod tests {
     /// Dropping a session must return at once, even when the child is in no
     /// hurry to die.
     ///
-    /// This is the regression test for a real freeze: the Tauri app drops a
-    /// session from `terminal_close`, which is a synchronous command and
-    /// therefore runs on the main thread, and the old `Drop` called
+    /// This is the regression test for a real freeze: Axiomata-OS dropped a
+    /// session from a synchronous command, which runs on the main thread, and
+    /// the old `Drop` called
     /// `child.wait()` there. With an agent harness in the pane, closing or
     /// moving it beachballed the whole window. The child here runs `sleep 30`
     /// and would take half a minute to reap if anything waited for it.

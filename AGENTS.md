@@ -8,11 +8,15 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   `openat(O_NOFOLLOW)` (`pinned.rs`), roots are strict or contained, versioned reads and writes, the language-server
   table and the tools' environment. Used by Axiomata-OS (the editor, the core, the CLI, the app) and by Glut
   (`../Axiomata-Glut`, its file tools and LSP errors); later by the Studio as an app of its own.
-- `crates/axiomata-sources` — what an app may read on the Mac: the `fence`
-  (a fixed baseline no app lifts — only inside home, never `Library`, hidden files, Photos libraries, key files,
-  password exports — plus the owner's closed folders; a path is judged as written and as it really is) and the
-  sources behind it (`calendar`: EventKit, read only; `files`: Spotlight and fenced text and PDF reads; `mail`: Mail.app's inboxes through a constant JXA script, values only
-  as arguments, JSON back, closed accounts and senders dropped here). It knows nothing of models. Used by Lirvel.
+- `crates/axiomata-sources` — what an app may read and do on the Mac: the `fence` (a fixed baseline no app lifts —
+  only inside home, never `Library`, hidden files, Photos libraries, key files, password exports — plus the owner's
+  closed folders; a path is judged as written and as it really is) and the sources behind it (`calendar`: EventKit,
+  read, and changed only in ways that can be taken back; `files`: Spotlight and fenced text and PDF reads; `mail`:
+  Mail.app's inboxes through a constant JXA script, values only as arguments, JSON back, closed accounts and senders
+  dropped here; `contacts`, read only; `photos`, read only from Photos' own stores; `imessage`: sending through
+  Messages' scripting; `shortcuts`: listing and running the owner's shortcuts; `apps`: opening apps by bundle
+  identifier and `https` addresses; shells, automation tools and the keychain never). It knows nothing of models.
+  Used by Lirvel.
 - `crates/axiomata-script` — scripts (`docs/plans/plugins.md`, Lirvel `companion.md` §8x): a model-written
   JavaScript or TypeScript (types stripped by oxc) run in QuickJS through `rquickjs`, whose only way out is
   `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` (GHSA-rxpx-wj25-jhqq —
@@ -34,6 +38,19 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   webview's rule), the wire form of a frame and of the input (`wire`), and — feature `pty` (default) — running
   sessions without any app (`session`: reader, ticker, input and answer threads; a sink hears every frame and each
   session's one `Exited`). Lohe's service runs its terminals on it; its views use it without `pty`.
+- `crates/axiomata-texts` — the apps' texts in English and German, one TOML catalog per area in `catalogs/`, checked by
+  the build script (both languages, the same values named, no gendered German) and compiled into constants. English is
+  the source; German says "du". Used by Axiomata-OS (which writes its TypeScript catalogs from them) and Lohe.
+- `crates/axiomata-dock` — a dock layout: the tree of splits and tab groups, every operation a view performs on it,
+  where a dragged pane lands, and its stored form. No UI. Used by Axiomata-OS (webview) and Lohe (Schimmer).
+- `crates/axiomata-editor` — the text core of a code editor (Axiomata-OS `docs/plans/rust-core.md` E4): rope, positions
+  in UTF-8 bytes, document with selections and undo, commands and cursors, layout and folding, diffs, syntax trees,
+  search and a language server client without input or output of its own. No UI. Used by Lohe.
+- `crates/axiomata-file-session` — one open file in an editor: the version on disk it is based on, what a change from
+  outside means for it, unsaved text kept aside, the jump history, recent files and kept folds. No I/O of its own (the
+  disk is a trait). Used by Axiomata-OS and Lohe.
+- `crates/axiomata-quick-open` — quick open: fuzzy matching of a typed query against file paths, its ranking, and the
+  per-root indexes it runs on. No I/O of its own (the caller walks the folders). Used by Axiomata-OS and Lohe.
 - `crates/axiomata-projects` — which project a session belongs to (`docs/plans/projects.md`): the folder it is started
   in or, where that lies in a git repository, the repository with its subfolders and worktrees. `project_of(folder,
   home)` finds it through git's files (their contents read through `axiomata-files`); git is never started. A worktree
@@ -46,7 +63,14 @@ an app.
 
 ```sh
 cargo build && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 ```
+
+The documentation is part of the gate (owner, 2026-12-21: the package is clean and professional from front to back).
+Every crate warns on `missing_docs` and clippy's `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`, which
+the gate turns into errors; rustdoc must build without a warning, public docs link no private item. A new crate goes
+into the lists above and in `README.md` in the same change.
 
 ## Folders, worktrees and probes
 

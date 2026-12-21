@@ -30,7 +30,9 @@ const MAX_GRANTS_FILE_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GrantKind {
+    /// A single file, given out as a [`Root::single_file`].
     File,
+    /// A folder and everything in it, given out as a [`Root::dir`].
     Folder,
 }
 
@@ -41,16 +43,19 @@ pub struct Grant {
     pub id: String,
     /// Canonical path at the time of the pick.
     pub path: PathBuf,
+    /// Whether a file or a folder was picked.
     pub kind: GrantKind,
+    /// When it was picked.
     pub granted_at: DateTime<Utc>,
 }
 
 impl Grant {
     /// The root this grant gives out.
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] if the path no longer exists,
-    ///     [`FilesError::Refused`] if it changed from file to folder or back.
+    /// # Errors
+    ///
+    /// [`FilesError::Io`] if the path no longer exists,
+    /// [`FilesError::Refused`] if it changed from file to folder or back.
     pub fn root(&self) -> Result<Root, FilesError> {
         match self.kind {
             GrantKind::Folder => Root::dir(&self.path, LinkPolicy::Contained),
@@ -86,17 +91,19 @@ impl GrantStore {
 
     /// Every grant, oldest first. A missing file is an empty list.
     ///
-    /// Errors:
-    ///     [`FilesError::Refused`] if the file is a symlink, oversized or not
-    ///     a grant file of a known version; [`FilesError::Io`] otherwise.
+    /// # Errors
+    ///
+    /// [`FilesError::Refused`] if the file is not a regular file (a symlink, say), oversized or not
+    /// a grant file of a known version; [`FilesError::Io`] if it cannot be read.
     pub fn list(&self) -> Result<Vec<Grant>, FilesError> {
         Ok(self.load()?.grants)
     }
 
     /// The grant with `id`, if there is one.
     ///
-    /// Errors:
-    ///     as [`Self::list`].
+    /// # Errors
+    ///
+    /// As [`Self::list`].
     pub fn get(&self, id: &str) -> Result<Option<Grant>, FilesError> {
         Ok(self.load()?.grants.into_iter().find(|g| g.id == id))
     }
@@ -105,11 +112,12 @@ impl GrantStore {
     /// path. Only call this with a path that came out of the native dialog
     /// (or from the owner at the CLI) — it is what makes the path reachable.
     ///
-    /// Errors:
-    ///     [`FilesError::Io`] if `picked` cannot be canonicalised,
-    ///     [`FilesError::Refused`] if it is neither a regular file nor a
-    ///     directory, or is the file-system root; as [`Self::list`] for the
-    ///     grant file itself.
+    /// # Errors
+    ///
+    /// [`FilesError::Io`] if `picked` cannot be canonicalised,
+    /// [`FilesError::Refused`] if it is neither a regular file nor a
+    /// directory, or is the file-system root; as [`Self::revoke`] for the
+    /// grant file itself.
     pub fn grant(&self, picked: &Path) -> Result<Grant, FilesError> {
         let path = picked.canonicalize().map_err(io(picked))?;
         let kind = if path.is_dir() {
@@ -157,8 +165,9 @@ impl GrantStore {
 
     /// Revokes the grant with `id`. Returns whether there was one.
     ///
-    /// Errors:
-    ///     as [`Self::list`], plus [`FilesError::Io`] if saving fails.
+    /// # Errors
+    ///
+    /// As [`Self::list`], plus [`FilesError::Io`] if saving fails.
     pub fn revoke(&self, id: &str) -> Result<bool, FilesError> {
         let mut file = self.load()?;
         let before = file.grants.len();

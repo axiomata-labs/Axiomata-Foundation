@@ -1,7 +1,8 @@
 //! Reversible writes to the calendars and reminders (§8k Q5): create an event (also a
 //! repeating one) or a reminder, tick a reminder off or open it again, move or rename an event that touches nobody
-//! else — and take back what was created, as long as it is unchanged. Nothing here deletes what the owner made, and
-//! nothing writes into a calendar or list the owner closed. The caller has its own "yes"; this only does.
+//! else — and take back what was created, as long as it is unchanged. What the owner made is deleted only together
+//! with what brings it back ([`delete_event`], [`restore_event`]), and nothing writes into a calendar or list the owner
+//! closed. The caller has its own "yes"; this only does.
 
 use super::{CalendarError, Collection, Day, Kind, Moment};
 
@@ -19,15 +20,20 @@ const MAX_TEXT_CHARS: usize = 256;
 /// How often an event repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Frequency {
+    /// Every `interval` days.
     Daily,
+    /// Every `interval` weeks.
     Weekly,
+    /// Every `interval` months.
     Monthly,
+    /// Every `interval` years.
     Yearly,
 }
 
 /// When a repetition ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RepeatEnd {
+    /// It goes on without end.
     Never,
     /// After this many occurrences.
     Count(u32),
@@ -38,32 +44,41 @@ pub enum RepeatEnd {
 /// How an event repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Repeat {
+    /// Days, weeks, months or years.
     pub frequency: Frequency,
     /// Every `interval` days/weeks/months/years, `1..=MAX_INTERVAL`.
     pub interval: u32,
+    /// When the repetition ends.
     pub end: RepeatEnd,
 }
 
 /// An event to create.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NewEvent {
+    /// Its title: not blank, at most 256 characters, no control or hidden characters; saved trimmed.
     pub title: String,
     /// The calendar's identifier; `None` for the Mac's default calendar for new events.
     pub calendar: Option<String>,
+    /// The day it starts.
     pub day: Day,
     /// Hour and minute on the owner's clock; `None` for an all-day event.
     pub time: Option<(u32, u32)>,
-    /// How long it lasts (ignored all day, where it covers `minutes` rounded up to whole days, at least one).
+    /// How long it lasts, from a minute to 14 days; an all-day event covers `minutes` rounded up to whole days, at
+    /// least one.
     pub minutes: u32,
+    /// Where it takes place: at most 256 characters, no control or hidden characters; saved trimmed, left out when
+    /// blank.
     pub location: Option<String>,
     /// A hint this many minutes before.
     pub alert_minutes: Option<u32>,
+    /// How it repeats; `None` for a single event.
     pub repeat: Option<Repeat>,
 }
 
 /// A reminder to create.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NewReminder {
+    /// Its title: not blank, at most 256 characters, no control or hidden characters; saved trimmed.
     pub title: String,
     /// The list's identifier; `None` for the Mac's default list.
     pub list: Option<String>,
@@ -74,7 +89,7 @@ pub struct NewReminder {
 /// What was created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Created {
-    /// EventKit's identifier: what takes it back.
+    /// `EventKit`'s identifier: what takes it back.
     pub id: String,
     /// The calendar's or list's name.
     pub collection: String,
@@ -83,10 +98,15 @@ pub struct Created {
 /// An event as it stands, to tell whether the owner changed it since.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Its title, cleaned as [`clean`](crate::calendar::clean) does.
     pub title: String,
+    /// When it starts.
     pub start: Moment,
+    /// When it ends.
     pub end: Moment,
+    /// It takes whole days, without a time.
     pub all_day: bool,
+    /// Where it takes place, cleaned; `None` when it says nowhere.
     pub location: Option<String>,
     /// It has guests: taking it back would send them a cancellation.
     pub attendees: bool,
@@ -97,7 +117,7 @@ pub struct Snapshot {
 }
 
 impl NewEvent {
-    /// Checks what EventKit would otherwise reject — or raise an exception for, which would end the process.
+    /// Checks what `EventKit` would otherwise reject — or raise an exception for, which would end the process.
     fn check(&self) -> Result<(), CalendarError> {
         text(&self.title)?;
         if let Some(location) = &self.location {
@@ -192,8 +212,9 @@ fn clock((hour, minute): (u32, u32)) -> Result<(), CalendarError> {
 ///
 /// # Errors
 ///
-/// [`CalendarError::Invalid`] for a bad field, [`CalendarError::ReadOnly`] for a closed or read-only calendar,
-/// [`CalendarError::AccessDenied`] without access, [`CalendarError::Refused`] when EventKit says no.
+/// [`CalendarError::Invalid`] for a bad field, [`CalendarError::NotFound`] for a calendar that is not there (or no
+/// default one), [`CalendarError::ReadOnly`] for a closed or read-only calendar, [`CalendarError::AccessDenied`]
+/// without access, [`CalendarError::Refused`] when `EventKit` says no.
 pub fn create_event(event: &NewEvent, closed: &[String]) -> Result<Created, CalendarError> {
     event.check()?;
     imp::create_event(event, closed)
@@ -216,7 +237,8 @@ pub fn create_reminder(
 ///
 /// # Errors
 ///
-/// [`CalendarError::NotFound`], [`CalendarError::ReadOnly`] (also for a closed list), [`CalendarError::Refused`].
+/// [`CalendarError::NotFound`], [`CalendarError::ReadOnly`] (also for a closed list), [`CalendarError::Refused`],
+/// [`CalendarError::AccessDenied`] without access.
 pub fn complete_reminder(id: &str, done: bool, closed: &[String]) -> Result<bool, CalendarError> {
     imp::complete_reminder(id, done, closed)
 }
@@ -225,7 +247,7 @@ pub fn complete_reminder(id: &str, done: bool, closed: &[String]) -> Result<bool
 ///
 /// # Errors
 ///
-/// [`CalendarError::NotFound`].
+/// [`CalendarError::NotFound`], [`CalendarError::AccessDenied`] without access.
 pub fn reminder_done(id: &str) -> Result<bool, CalendarError> {
     imp::reminder_done(id)
 }
@@ -237,8 +259,8 @@ pub fn reminder_done(id: &str) -> Result<bool, CalendarError> {
 /// # Errors
 ///
 /// [`CalendarError::NotFound`], [`CalendarError::ReadOnly`] for one that may not be changed,
-/// [`CalendarError::Invalid`],
-/// [`CalendarError::Refused`].
+/// [`CalendarError::Invalid`] for a day, time, length or title that is none, [`CalendarError::Refused`],
+/// [`CalendarError::AccessDenied`] without access.
 pub fn move_event(
     id: &str,
     day_to: Day,
@@ -266,7 +288,7 @@ pub fn move_event(
 ///
 /// # Errors
 ///
-/// [`CalendarError::NotFound`].
+/// [`CalendarError::NotFound`], [`CalendarError::AccessDenied`] without access.
 pub fn event_snapshot(id: &str) -> Result<Snapshot, CalendarError> {
     imp::event_snapshot(id)
 }
@@ -284,7 +306,7 @@ pub fn default_collection(kind: Kind) -> Result<Option<Collection>, CalendarErro
 ///
 /// # Errors
 ///
-/// [`CalendarError::NotFound`], [`CalendarError::Refused`].
+/// [`CalendarError::NotFound`], [`CalendarError::Refused`], [`CalendarError::AccessDenied`] without access.
 pub fn remove_event(id: &str) -> Result<(), CalendarError> {
     imp::remove_event(id)
 }
@@ -293,7 +315,7 @@ pub fn remove_event(id: &str) -> Result<(), CalendarError> {
 ///
 /// # Errors
 ///
-/// [`CalendarError::NotFound`], [`CalendarError::Refused`].
+/// [`CalendarError::NotFound`], [`CalendarError::Refused`], [`CalendarError::AccessDenied`] without access.
 pub fn remove_reminder(id: &str) -> Result<(), CalendarError> {
     imp::remove_reminder(id)
 }
@@ -302,15 +324,20 @@ pub fn remove_reminder(id: &str) -> Result<(), CalendarError> {
 /// series when the whole was. Guests and invitations do not come back.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeletedEvent {
+    /// The event as it stood, to be created again.
     pub event: NewEvent,
+    /// Its notes; `None` when it had none (blank notes count as none).
     pub notes: Option<String>,
 }
 
 /// A deleted reminder, kept to bring it back.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeletedReminder {
+    /// The reminder as it stood, to be created again.
     pub reminder: NewReminder,
+    /// Its notes; `None` when it had none (blank notes count as none).
     pub notes: Option<String>,
+    /// It was ticked off, and comes back so.
     pub done: bool,
 }
 
@@ -333,7 +360,8 @@ pub enum Scope {
 /// # Errors
 ///
 /// [`CalendarError::ReadOnly`] for one that may not be deleted, [`CalendarError::Invalid`] for one that would not come
-/// back, [`CalendarError::NotFound`] (also when it changed since), [`CalendarError::Refused`].
+/// back, [`CalendarError::NotFound`] (also when it changed since), [`CalendarError::Refused`],
+/// [`CalendarError::AccessDenied`] without access.
 pub fn delete_event(
     id: &str,
     scope: Scope,

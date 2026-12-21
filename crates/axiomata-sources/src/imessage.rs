@@ -24,6 +24,7 @@ pub enum MessageError {
     NotAllowed,
     /// A number, address or text that may not go out.
     Invalid(&'static str),
+    /// Messages did not answer in time; the message may still go out.
     TimedOut,
     /// Messages failed — the recipient may not be on iMessage; only the error's number, never its text.
     Failed(String),
@@ -689,6 +690,7 @@ const MIN_TAIL_DIGITS: usize = 9;
 /// A message as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Received {
+    /// Its row in Messages' store (`message.ROWID`).
     pub id: i64,
     /// The chat it is in.
     pub chat: i64,
@@ -697,6 +699,7 @@ pub struct Received {
     /// In a chat of two the other one's number or address (also for the owner's own messages); in a group the
     /// sender's (empty for the owner's own).
     pub handle: String,
+    /// The owner wrote it.
     pub from_me: bool,
     /// Seconds since 1970.
     pub at: i64,

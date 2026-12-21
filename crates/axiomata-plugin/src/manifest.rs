@@ -13,8 +13,9 @@ pub const MANIFEST: &str = "plugin.json";
 /// The component's file name in a release and on disk.
 pub const WASM: &str = "plugin.wasm";
 
-/// The memory a plugin gets unless its manifest asks for more, and the most it may ask for (plugins.md Q6).
+/// The memory a plugin gets unless its manifest asks for more, in MiB (plugins.md Q6).
 pub const DEFAULT_MEMORY_MIB: u32 = 64;
+/// The most memory a manifest may ask for, in MiB.
 pub const MAX_MEMORY_MIB: u32 = 512;
 
 /// The rights every app knows; an app adds its own ([`App::rights`]).
@@ -33,10 +34,12 @@ const MAX_LANGUAGE_CHARS: usize = 3;
 /// What `plugin.json` says. Fields this version does not know are ignored, so a newer manifest still reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// The plugin's id: 1–40 characters of `a-z`, `0-9` and `-`. Its folder is named after it.
+    /// The plugin's id: 1–40 characters of `a-z`, `0-9` and `-`, neither starting nor ending with `-`. Its folder is
+    /// named after it.
     pub id: String,
     /// Its name as the user sees it.
     pub name: String,
+    /// The plugin's own version: a newer one is an update.
     pub version: Version,
     /// The app it is for (`hauch`, `lirvel`, `glut`).
     pub app: String,
@@ -49,6 +52,8 @@ pub struct Manifest {
     /// in its own language ([`Self::description_in`]), never two languages one under the other.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub descriptions: BTreeMap<String, String>,
+    /// Who wrote it, as the manifest says: not checked; [`crate::Installed::publisher`] says who publishes it, from
+    /// where it came.
     #[serde(default)]
     pub author: String,
     /// The rights it asks for; it gets none it did not ask for, and the user may refuse each.
@@ -74,6 +79,10 @@ pub struct Manifest {
 
 impl Manifest {
     /// Reads a manifest and checks it against `app`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Manifest`] when `bytes` are not JSON of a manifest's shape, and every error of [`Manifest::check`].
     pub fn read(bytes: &[u8], app: &App) -> Result<Self> {
         let manifest: Self = serde_json::from_slice(bytes)
             .map_err(|err| Error::Manifest(format!("not readable: {err}")))?;
@@ -95,6 +104,16 @@ impl Manifest {
     }
 
     /// Whether every field is well formed and fits `app`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Manifest`] when a field is not well formed: an id that [`is_id`] refuses; a name, author or
+    ///   description too long or holding control or invisible formatting characters; a description keyed by anything
+    ///   but 1–3 letters `a-z`; an empty name or one of `app`'s reserved names; more than 32 descriptions, rights,
+    ///   hooks or places; a right, hook, place or icon `app` does not know, or a right or place named twice; memory of
+    ///   0 or above [`MAX_MEMORY_MIB`]; a `sha256` that is not 64 lowercase hex digits.
+    /// - [`Error::WrongApp`] when the manifest is for another app.
+    /// - [`Error::NewerApp`] when `app` does not link the interface version it was built against ([`App::speaks`]).
     pub fn check(&self, app: &App) -> Result<()> {
         let bad = |what: String| Err(Error::Manifest(what));
         if !is_id(&self.id) {
