@@ -373,6 +373,35 @@ fn what_does_not_fit_is_refused_before_the_user_is_asked() {
 }
 
 #[test]
+fn an_update_that_is_another_plugin_is_refused() {
+    let bench = Bench::installed(Duration::from_secs(2));
+    bench.release(&Manifest {
+        id: "other".into(),
+        ..manifest("0.2.0")
+    });
+    assert!(
+        matches!(bench.plugins.check("probe"), Err(Error::Conflict(_))),
+        "a source's newer release under another id is no update of this plugin"
+    );
+    let ids: Vec<String> = bench
+        .plugins
+        .list()
+        .into_iter()
+        .map(|installed| installed.manifest.id)
+        .collect();
+    assert_eq!(ids, vec!["probe".to_string()], "nothing came in");
+    assert_eq!(
+        bench
+            .plugins
+            .installed("probe")
+            .expect("installed")
+            .state
+            .available,
+        None
+    );
+}
+
+#[test]
 fn an_update_keeps_the_version_before_and_its_storage_and_goes_back_and_forth() {
     let bench = Bench::installed(Duration::from_secs(2));
     bench.save("k", "v").expect("saved");
