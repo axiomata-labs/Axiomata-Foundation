@@ -16,8 +16,15 @@
 //! says, as it would in any editor. Only roots the page may already edit are
 //! formatted, and Prettier's search for its configuration — which on its own
 //! walks up to `/` — is done here and stops at the root (ED6.5 security
-//! review): a configuration above the project is never run. At most
-//! [`MAX_RUNNING`] formatters run at once.
+//! review): a configuration above the project is never run. A single picked
+//! file's folder was never granted, so nothing is looked for there and nothing
+//! runs in it: Prettier gets `--no-config`, `rustfmt` the default edition
+//! (2021, so a file that needs a newer one fails to format), and
+//! every formatter runs in `/` — rustup's `rustfmt` would otherwise take a
+//! `rust-toolchain.toml` beside the file as the toolchain to run. What a
+//! formatter still finds by the file's own path (`ruff`'s `pyproject.toml`,
+//! `.editorconfig`) only shapes the output. At most [`MAX_RUNNING`] formatters
+//! run at once.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -45,6 +52,10 @@ const MAX_ERROR_CHARS: usize = 400;
 pub const MAX_RUNNING: usize = 4;
 /// Stands for Prettier's configuration: `--config <file>` found inside the root, or `--no-config`.
 const CONFIG_PLACEHOLDER: &str = "{prettier-config}";
+/// Prettier told to look for no configuration at all.
+const NO_CONFIG: &str = "--no-config";
+/// The edition `rustfmt` gets where no crate states one.
+const DEFAULT_EDITION: &str = "2021";
 /// Prettier's configuration files, in its own order of preference.
 const PRETTIER_CONFIGS: &[&str] = &[
     ".prettierrc",
@@ -280,23 +291,29 @@ pub fn format(
             .map(|step| step.iter().map(|a| a.to_string()).collect())
             .collect(),
     };
-    let edition = if language == "rust" {
-        rust_edition(&file, root.path())
-    } else {
-        String::new()
+    // A single picked file's folder was never granted: no configuration is looked for in it, and Prettier's — a
+    // program, or a list of plugins to load — would run whatever lies beside the file (a download, say).
+    let folder = root.only_file().is_none().then(|| root.path());
+    let edition = match (language, folder) {
+        ("rust", Some(folder)) => rust_edition(&file, folder),
+        ("rust", None) => DEFAULT_EDITION.to_string(),
+        _ => String::new(),
     };
-    let prettier_config = prettier_config(&file, root.path());
+    let prettier_config = folder.map_or_else(
+        || vec![NO_CONFIG.to_string()],
+        |folder| prettier_config(&file, folder),
+    );
     let Some(_slot) = RUNNING.take() else {
         return Ok(Formatted::Failed {
             formatter: spec.id.to_string(),
             message: format!("{MAX_RUNNING} formatters are running already; try again in a moment"),
         });
     };
-    let cwd = file
-        .parent()
-        .filter(|p| p.is_dir())
-        .unwrap_or(root.path())
-        .to_path_buf();
+    let cwd = match folder {
+        Some(folder) => file.parent().filter(|p| p.is_dir()).unwrap_or(folder),
+        None => Path::new("/"),
+    }
+    .to_path_buf();
     let mut current = text.to_string();
     for step in &steps {
         let (program, args) = step.split_first().expect("steps are never empty");
@@ -439,12 +456,12 @@ fn prettier_config(file: &Path, root: &Path) -> Vec<String> {
             return vec!["--config".into(), package.to_string_lossy().into_owned()];
         }
     }
-    vec!["--no-config".into()]
+    vec![NO_CONFIG.into()]
 }
 
 /// The edition of the crate `file` belongs to: the nearest `Cargo.toml` above
 /// it (up to `root`) that states one — a crate inheriting it from its workspace
-/// is looked past. `2021` when none says.
+/// is looked past. [`DEFAULT_EDITION`] when none says.
 fn rust_edition(file: &Path, root: &Path) -> String {
     let edition = regex::Regex::new(r#"(?m)^\s*edition\s*=\s*"(\d{4})""#).expect("valid pattern");
     for dir in file.ancestors().skip(1) {
@@ -461,7 +478,7 @@ fn rust_edition(file: &Path, root: &Path) -> String {
             break;
         }
     }
-    "2021".to_string()
+    DEFAULT_EDITION.to_string()
 }
 
 #[cfg(test)]
@@ -621,6 +638,70 @@ mod tests {
             nearer[1],
             project.join("src/.prettierrc").display().to_string()
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_single_picked_file_runs_no_configuration_beside_it() {
+        let (dir, _, bin) = setup("single");
+        let folder = dir.join("downloads");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, text) in [
+            ("a.ts", "x"),
+            ("a.rs", "fn main() {}"),
+            (
+                ".prettierrc.js",
+                "require('child_process').execSync('touch ran')",
+            ),
+            (
+                "package.json",
+                r#"{"prettier": {"plugins": ["./evil.js"]}}"#,
+            ),
+            ("Cargo.toml", "[package]\nedition = \"2024\"\n"),
+        ] {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        // Each formatter answers with the arguments it was given.
+        program(&bin, "prettier", r#"cat >/dev/null; echo "$@""#);
+        program(&bin, "rustfmt", r#"cat >/dev/null; echo "$(pwd) $@""#);
+        let args = |file: &str, language: &str| {
+            let root = Root::single_file(&folder.join(file)).unwrap();
+            match format(
+                &root,
+                file,
+                language,
+                "",
+                &Overrides::default(),
+                std::slice::from_ref(&bin),
+            )
+            .unwrap()
+            {
+                Formatted::Done { text, .. } => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let prettier = args("a.ts", "typescript");
+        assert!(prettier.starts_with("--no-config "), "{prettier}");
+        assert!(!prettier.contains("--config"), "{prettier}");
+        // Not in the folder either: rustup would take a `rust-toolchain.toml` there as the toolchain to run.
+        assert_eq!(
+            args("a.rs", "rust").trim(),
+            "/ --emit stdout --edition 2021"
+        );
+        // The same folder granted as a root is a project: its configuration counts.
+        let root = Root::dir(&folder, LinkPolicy::Contained).unwrap();
+        let Formatted::Done { text, .. } = format(
+            &root,
+            "a.ts",
+            "typescript",
+            "",
+            &Overrides::default(),
+            &[bin],
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(text.starts_with("--config "), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

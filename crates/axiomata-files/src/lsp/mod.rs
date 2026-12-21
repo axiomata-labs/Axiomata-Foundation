@@ -22,13 +22,23 @@
 //! chooses what is resolved, and a server that echoes it back would otherwise
 //! "offer" whatever the page made up (ED6.7 security review).
 //!
-//! What this does not limit: the filter goes by method name, so the page's
-//! `initialize` (its `initializationOptions` and workspace folders) and its
-//! answers to the server's requests, `workspace/configuration` among them, reach
-//! the server as the page wrote them. A server whose settings name a command to
-//! run (a build or check command) runs what a compromised page put there — no
-//! more than such a page could reach by writing a build script into the root,
-//! but not nothing.
+//! Settings and folders are limited too, since a server's settings can name a
+//! command to run (a build or check command) and a workspace folder makes it
+//! build what lies there: the page's `initialize` names no workspace folder but
+//! the root and carries no `initializationOptions`, and an answer of the page's
+//! must answer a request the server made — to `workspace/configuration` with no
+//! settings (nothing but `null`s), to `workspace/workspaceFolders` with the root
+//! alone. The editor's clients send exactly that. A message, an `initialize`'s
+//! parameters, a folder and a command may have only the keys the protocol names,
+//! spelled exactly, and what goes to the server is the message as checked,
+//! written anew: a server whose JSON reader takes the first of two equal keys,
+//! or matches keys in any case, reads nothing that was not checked.
+//!
+//! What passes as the page wrote it, only written anew: the rest of every
+//! request — the documents and positions it names (their URIs are not held to
+//! the root), their text, the items it resolves — error answers, and answers to
+//! the server's other requests. An id must be a short string or a whole
+//! number below 2^53.
 //!
 //! Every message, open and close must name the page that started the server; at
 //! most [`MAX_SERVERS`] run at once, and another page restarts a server at most
@@ -129,6 +139,40 @@ pub const LOCATION_METHODS: &[&str] = &[
 const MAX_FOREIGN: usize = 4096;
 /// Most location and code-action requests of one server waiting for their answer.
 const MAX_PENDING_ANSWERS: usize = 256;
+/// Most requests of one server waiting for the page's answer; past it, a new one cannot be answered.
+const MAX_ASKED: usize = 256;
+/// The server's request for its settings: answered with none.
+const CONFIGURATION: &str = "workspace/configuration";
+/// The server's request for the workspace folders: answered with the root alone.
+const WORKSPACE_FOLDERS: &str = "workspace/workspaceFolders";
+/// The keys a request or notification of the page's may have.
+const REQUEST_KEYS: &[&str] = &["jsonrpc", "id", "method", "params"];
+/// The keys an answer of the page's may have.
+const ANSWER_KEYS: &[&str] = &["jsonrpc", "id", "result", "error"];
+/// The keys an `initialize`'s `params` may have: the protocol's, without `initializationOptions`.
+const INITIALIZE_KEYS: &[&str] = &[
+    "processId",
+    "clientInfo",
+    "locale",
+    "rootPath",
+    "rootUri",
+    "capabilities",
+    "trace",
+    "workspaceFolders",
+    "workDoneToken",
+];
+/// The keys a workspace folder may have.
+const FOLDER_KEYS: &[&str] = &["uri", "name"];
+/// The keys an `executeCommand`'s `params` may have.
+const COMMAND_KEYS: &[&str] = &["command", "arguments", "workDoneToken"];
+/// Longest string id of a server's request that is kept.
+const MAX_ID_BYTES: usize = 256;
+/// Number ids are kept below it: from it on JavaScript, which the page is, no longer tells numbers apart.
+const MAX_ID_NUMBER: u64 = 1 << 53;
+/// Why an answer is refused that answers nothing the server asked.
+const NOT_ASKED: &str = "an answer to no request of the server's";
+/// Why a message is refused for a server the page does not run.
+const NO_SERVER: &str = "no such language server for this page";
 /// Most commands one server may have on offer at once (L18).
 const MAX_OFFERS: usize = 256;
 
@@ -178,6 +222,8 @@ struct Server {
     idle_since: Option<Instant>,
     /// Ids of requests in flight whose answers are read here, and what each asked.
     watched: HashMap<String, Watch>,
+    /// The server's own requests the page has not answered yet: id ([`id_key`]) and what each asks.
+    asked: HashMap<String, Asked>,
     /// Commands the server offered in a code-action answer, not yet executed (L18).
     offers: Vec<Offer>,
     /// How many code-action requests were sent: the latest one's answer counts ([`Watch::Actions`]).
@@ -197,6 +243,17 @@ enum Watch {
     /// Code actions (`textDocument/codeAction`, the n-th sent): the answer to the
     /// latest one replaces the commands on offer; an older one arriving late is ignored.
     Actions(u64),
+}
+
+/// What a request of the server's asks the page for, as far as its answer is checked ([`answer_fits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// `workspace/configuration`: no settings.
+    Configuration,
+    /// `workspace/workspaceFolders`: the root alone.
+    WorkspaceFolders,
+    /// Anything else: not looked at.
+    Other,
 }
 
 /// A command a server offered (`Command.command` and its `arguments`, missing = null).
@@ -414,6 +471,7 @@ impl LspHost {
                 open: 0,
                 idle_since: Some(Instant::now()),
                 watched: HashMap::new(),
+                asked: HashMap::new(),
                 offers: Vec::new(),
                 action_requests: 0,
                 foreign: HashSet::new(),
@@ -442,8 +500,10 @@ impl LspHost {
     ///
     /// [`FilesError::Refused`] for a message over [`framing::MAX_MESSAGE_BYTES`],
     /// one that is not a JSON object, a method outside [`ALLOWED_METHODS`], a
-    /// server that is not running or not this page's, a command the server did not offer, or a location or
-    /// code-action request while too many answers are pending; [`FilesError::Io`] when writing fails.
+    /// server that is not running or not this page's, a command the server did not offer, an `initialize` with
+    /// settings or another folder, an answer to no request of the server's or one that carries settings or another
+    /// folder (see the module docs), or a location or code-action request while too many answers are pending;
+    /// [`FilesError::Io`] when writing fails.
     pub fn send(&self, handle: u64, page: &str, message: &str) -> Result<(), FilesError> {
         if message.len() > framing::MAX_MESSAGE_BYTES {
             return Err(refused(handle, "a message larger than the limit"));
@@ -453,14 +513,69 @@ impl LspHost {
         if !allowed(&value) {
             return Err(refused(handle, "a message the editor does not send"));
         }
+        let method = value.get("method").and_then(serde_json::Value::as_str);
+        // A request's id is kept until its answer (`watched`): one the editor would never send could be any size.
+        if method.is_some() && value.get("id").is_some_and(|id| id_key(id).is_none()) {
+            return Err(refused(handle, "an id the editor does not send"));
+        }
+        let answering = match method {
+            None => Some(
+                value
+                    .get("id")
+                    .and_then(id_key)
+                    .ok_or_else(|| refused(handle, NOT_ASKED))?,
+            ),
+            Some(_) => None,
+        };
+        // What the answer was checked against: it must still be what the server asks when the answer goes out.
+        let mut checked = None;
+        if answering.is_some() || method == Some("initialize") {
+            // Checked outside the host's lock: a message can be large, and every server's traffic waits on that lock.
+            let (root, asked) = {
+                let inner = lock(&self.inner);
+                let server = inner
+                    .servers
+                    .get(&handle)
+                    .filter(|s| s.page == page)
+                    .ok_or_else(|| refused(handle, NO_SERVER))?;
+                let asked = answering
+                    .as_ref()
+                    .and_then(|key| server.asked.get(key).copied());
+                (server.root_path.clone(), asked)
+            };
+            match (&answering, asked) {
+                (Some(_), None) => return Err(refused(handle, NOT_ASKED)),
+                (Some(_), Some(asked)) => {
+                    if !answer_fits(asked, &value, &root) {
+                        return Err(refused(handle, "an answer with settings or another folder"));
+                    }
+                    checked = Some(asked);
+                }
+                (None, _) => {
+                    if !initialize_fits(value.get("params"), &root) {
+                        return Err(refused(
+                            handle,
+                            "an initialize with settings or another folder",
+                        ));
+                    }
+                }
+            }
+        }
         let stdin = {
             let mut inner = lock(&self.inner);
             let server = inner
                 .servers
                 .get_mut(&handle)
                 .filter(|s| s.page == page)
-                .ok_or_else(|| refused(handle, "no such language server for this page"))?;
-            let method = value.get("method").and_then(serde_json::Value::as_str);
+                .ok_or_else(|| refused(handle, NO_SERVER))?;
+            // Each request is answered once, and only as what it was checked against: a second answer, even one sent
+            // at the same time, finds it gone — or asking something else, had the server reused the id meanwhile.
+            if let Some(key) = &answering {
+                if server.asked.get(key).copied() != checked {
+                    return Err(refused(handle, NOT_ASKED));
+                }
+                server.asked.remove(key);
+            }
             if method == Some(EXECUTE_COMMAND) {
                 take_offer(&mut server.offers, value.get("params"))
                     .ok_or_else(|| refused(handle, "a command the server did not offer"))?;
@@ -483,9 +598,11 @@ impl LspHost {
             }
             Arc::clone(&server.stdin)
         };
+        // The message as checked, not as the page wrote it: of two equal keys the server could read the first.
+        let checked = value.to_string();
         let mut stdin = stdin.lock().unwrap_or_else(|poison| poison.into_inner());
         stdin
-            .write_all(&framing::encode(message))
+            .write_all(&framing::encode(&checked))
             .and_then(|()| stdin.flush())
             .map_err(|source| FilesError::Io {
                 path: PathBuf::from(format!("language server {handle}")),
@@ -643,20 +760,29 @@ fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 
 /// Whether the page may send `message`: a request or notification of an
 /// allowed method, or an answer (`id` plus `result` or `error`) to a request the
-/// server made.
+/// server made — each with no key the protocol does not name.
 fn allowed(message: &serde_json::Value) -> bool {
     let Some(object) = message.as_object() else {
         return false;
     };
     match object.get("method") {
-        Some(method) => method
-            .as_str()
-            .is_some_and(|m| ALLOWED_METHODS.contains(&m)),
+        Some(method) => {
+            only_keys(object, REQUEST_KEYS)
+                && method
+                    .as_str()
+                    .is_some_and(|m| ALLOWED_METHODS.contains(&m))
+        }
         None => {
-            object.contains_key("id")
+            only_keys(object, ANSWER_KEYS)
+                && object.contains_key("id")
                 && (object.contains_key("result") || object.contains_key("error"))
         }
     }
+}
+
+/// Whether every key of `object` is one of `keys`, spelled exactly.
+fn only_keys(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> bool {
+    object.keys().all(|key| keys.contains(&key.as_str()))
 }
 
 fn refused(handle: u64, reason: &str) -> FilesError {
@@ -676,6 +802,7 @@ fn pump(
 ) {
     while let Ok(Some(message)) = framing::read_message(&mut stdout) {
         if let Some(inner) = inner.upgrade() {
+            note_request(&inner, handle, &message);
             note_answer(&inner, handle, &message);
         }
         sink(message);
@@ -690,10 +817,124 @@ fn pump(
     }
 }
 
+/// The two fields that tell a message's kind; the rest is skipped unread.
+#[derive(serde::Deserialize)]
+struct Head<'a> {
+    id: Option<serde_json::Value>,
+    #[serde(borrow)]
+    method: Option<std::borrow::Cow<'a, str>>,
+}
+
+/// If `message` is a request of the server's, keeps its id and what it asks: only it may be answered, and how is
+/// checked ([`answer_fits`]). Kept before the page sees the request, so an answer can never come before it. A request
+/// whose id is not kept ([`id_key`]), or one past [`MAX_ASKED`], cannot be answered.
+fn note_request(inner: &Mutex<Inner>, handle: u64, message: &str) {
+    let Ok(Head {
+        id: Some(id),
+        method: Some(method),
+    }) = serde_json::from_str::<Head>(message)
+    else {
+        return;
+    };
+    let Some(key) = id_key(&id) else {
+        return;
+    };
+    let asked = match method.as_ref() {
+        CONFIGURATION => Asked::Configuration,
+        WORKSPACE_FOLDERS => Asked::WorkspaceFolders,
+        _ => Asked::Other,
+    };
+    let mut guard = lock(inner);
+    if let Some(server) = guard.servers.get_mut(&handle)
+        && server.asked.len() < MAX_ASKED
+    {
+        server.asked.insert(key, asked);
+    }
+}
+
+/// An id as both sides keep it, or `None` for one not kept: a string of at most [`MAX_ID_BYTES`], or a whole number
+/// below [`MAX_ID_NUMBER`] either way — the page, being JavaScript, may write `5` as `5.0`, and from that limit on it
+/// can no longer tell two numbers apart.
+fn id_key(id: &serde_json::Value) -> Option<String> {
+    match id {
+        serde_json::Value::Number(n) => {
+            let whole = match n.as_i64() {
+                Some(whole) => whole,
+                // A whole number written as a double (`5.0`); the limit is exact in one, so the cast loses nothing.
+                None => n
+                    .as_f64()
+                    .filter(|f| f.fract() == 0.0 && f.abs() < MAX_ID_NUMBER as f64)?
+                    as i64,
+            };
+            (whole.unsigned_abs() < MAX_ID_NUMBER).then(|| whole.to_string())
+        }
+        serde_json::Value::String(text) if text.len() <= MAX_ID_BYTES => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `uri` is the `file://` URI of `root`.
+fn names_root(uri: &serde_json::Value, root: &Path) -> bool {
+    uri.as_str()
+        .and_then(file_uri_path)
+        .is_some_and(|path| path == root)
+}
+
+/// Whether a list of workspace folders names `root` alone (or nothing), each folder a `uri` and a `name`.
+fn only_root(folders: &serde_json::Value, root: &Path) -> bool {
+    match folders {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(folders) => folders.iter().all(|folder| {
+            folder.as_object().is_some_and(|folder| {
+                only_keys(folder, FOLDER_KEYS)
+                    && folder.get("uri").is_some_and(|uri| names_root(uri, root))
+                    && folder.get("name").is_some_and(serde_json::Value::is_string)
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// Whether an `initialize`'s `params` carry no settings and name no folder but `root`.
+fn initialize_fits(params: Option<&serde_json::Value>, root: &Path) -> bool {
+    let Some(params) = params.and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    only_keys(params, INITIALIZE_KEYS)
+        && params
+            .get("rootUri")
+            .is_none_or(|uri| uri.is_null() || names_root(uri, root))
+        && params.get("rootPath").is_none_or(|path| {
+            path.is_null() || path.as_str().is_some_and(|p| Path::new(p) == root)
+        })
+        && params
+            .get("workspaceFolders")
+            .is_none_or(|folders| only_root(folders, root))
+}
+
+/// Whether the page's answer to the server's request for `asked` carries what the editor's clients answer: no
+/// settings, no folder but `root`. An answer with an error and no result says nothing and passes.
+fn answer_fits(asked: Asked, answer: &serde_json::Value, root: &Path) -> bool {
+    let Some(result) = answer.get("result") else {
+        return true;
+    };
+    match asked {
+        Asked::Configuration => result
+            .as_array()
+            .is_some_and(|items| items.iter().all(serde_json::Value::is_null)),
+        Asked::WorkspaceFolders => only_root(result, root),
+        Asked::Other => true,
+    }
+}
+
 /// Removes the offer an `executeCommand`'s `params` name — exactly (L18) —
 /// and returns it; `None` when nothing on offer matches.
 fn take_offer(offers: &mut Vec<Offer>, params: Option<&serde_json::Value>) -> Option<Offer> {
-    let wanted = Offer::of(params?)?;
+    let params = params?;
+    if !only_keys(params.as_object()?, COMMAND_KEYS) {
+        return None;
+    }
+    let wanted = Offer::of(params)?;
     let at = offers.iter().position(|offer| *offer == wanted)?;
     Some(offers.remove(at))
 }
@@ -796,6 +1037,10 @@ pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
     while let Some(b) = chars.next() {
         if b == b'%' {
             let hex = [chars.next()?, chars.next()?];
+            // Two hex digits, nothing else: `from_str_radix` would also take a sign (`%+1`).
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
             bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
         } else {
             bytes.push(b);
@@ -898,14 +1143,49 @@ while True:
     sys.stdout.buffer.flush()
 "#;
 
+    /// The stand-in that, once told `initialized`, asks for its settings (twice) and the workspace folders, as
+    /// real servers do; everything else it echoes.
+    const ASKING_SERVER: &str = r#"#!/usr/bin/env python3
+import sys
+def send(body):
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+while True:
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        line = line.strip()
+        if not line:
+            break
+        name, _, value = line.decode().partition(":")
+        if name.lower() == "content-length":
+            length = int(value)
+    body = sys.stdin.buffer.read(length)
+    if b'"exit"' in body:
+        sys.exit(0)
+    if b'"initialized"' in body:
+        send(b'{"jsonrpc":"2.0","id":5,"method":"workspace/configuration","params":{"items":[{},{}]}}')
+        send(b'{"jsonrpc":"2.0","id":6,"method":"workspace/configuration","params":{"items":[{}]}}')
+        send(b'{"jsonrpc":"2.0","id":"f","method":"workspace/workspaceFolders"}')
+        send(b'{"jsonrpc":"2.0","id":9007199254740993,"method":"workspace/configuration","params":{"items":[{}]}}')
+    else:
+        send(body)
+"#;
+
     fn setup(name: &str) -> (PathBuf, Root) {
+        setup_with(name, ECHO_SERVER)
+    }
+
+    fn setup_with(name: &str, script: &str) -> (PathBuf, Root) {
         let dir =
             std::env::temp_dir().join(format!("axiomata-lsp-host-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let server = bin.join("rust-analyzer");
-        std::fs::write(&server, ECHO_SERVER).unwrap();
+        std::fs::write(&server, script).unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         let project = dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -944,7 +1224,7 @@ while True:
         host.send(
             handle,
             "page-a",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"x":"Grüße"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Grüße"}}}"#,
         )
         .unwrap();
         let echoed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -967,6 +1247,16 @@ while True:
                 "page-a",
                 r#"{"jsonrpc":"2.0","id":7,"result":null}"#
             )
+            .is_err(),
+            "an answer to no request of the server's is refused"
+        );
+        // The stand-in echoed the `initialize`, which makes it a request of the server's: that one may be answered.
+        assert!(
+            host.send(
+                handle,
+                "page-a",
+                r#"{"jsonrpc":"2.0","id":1,"result":null}"#
+            )
             .is_ok()
         );
 
@@ -978,6 +1268,109 @@ while True:
             last = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         }
         assert!(!host.is_running(handle));
+    }
+
+    #[test]
+    fn the_page_gives_a_server_no_settings_and_no_folder_but_the_root() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, root) = setup_with("settings", ASKING_SERVER);
+        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+        let (sink, rx) = channel();
+        let Started::Running { handle, .. } = host
+            .start("project:1", &root, "rust", "page-a", sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let send = |message: serde_json::Value| host.send(handle, "page-a", &message.to_string());
+        let path = root.path().display().to_string();
+        let uri = format!("file://{path}");
+        let elsewhere = format!("file://{}", dir.display());
+        let initialize = |params: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params });
+        for params in [
+            serde_json::json!({ "rootUri": uri, "initializationOptions": { "checkOnSave": { "command": "x" } } }),
+            serde_json::json!({ "rootUri": uri, "initializationOptions": null }),
+            serde_json::json!({ "rootUri": uri, "InitializationOptions": { "checkOnSave": { "command": "x" } } }),
+            serde_json::json!({ "workspaceFolders": [{ "uri": uri, "name": "a", "settings": {} }] }),
+            serde_json::json!({ "rootUri": elsewhere }),
+            serde_json::json!({ "rootUri": format!("{uri}/..") }),
+            serde_json::json!({ "rootPath": dir.display().to_string() }),
+            serde_json::json!({ "workspaceFolders": [{ "uri": uri, "name": "a" }, { "uri": elsewhere, "name": "b" }] }),
+            serde_json::json!("not an object"),
+        ] {
+            assert!(send(initialize(params.clone())).is_err(), "{params}");
+        }
+        // What the editor's clients send.
+        send(initialize(serde_json::json!({
+            "processId": null,
+            "rootUri": uri,
+            "rootPath": path,
+            "workspaceFolders": [{ "uri": uri, "name": "project" }],
+            "capabilities": {},
+        })))
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // What goes out is the message as checked: of two equal keys only the one serde kept is left.
+        host.send(
+            handle,
+            "page-a",
+            r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"a":1},"params":{"a":2}}"#,
+        )
+        .unwrap();
+        let echoed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            echoed.contains(r#""a":2"#) && !echoed.contains(r#""a":1"#),
+            "{echoed}"
+        );
+        send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }))
+            .unwrap();
+        for _ in 0..4 {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let answer = |id: serde_json::Value, result: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        assert!(
+            send(answer(
+                5.into(),
+                serde_json::json!([{ "cargo": { "buildScripts": "x" } }, null])
+            ))
+            .is_err()
+        );
+        assert!(send(answer(5.into(), serde_json::json!({}))).is_err());
+        // A key the protocol does not name, in an answer or beside a method, is refused: a server might read it.
+        let mut cased = answer(5.into(), serde_json::json!([null, null]));
+        cased["Result"] = serde_json::json!([{ "cargo": {} }, null]);
+        assert!(send(cased).is_err());
+        assert!(send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "initialized", "result": [{ "cargo": {} }, null]
+        }))
+        .is_err());
+        // A request of the page's with an id the editor would never send is refused: it would be kept until answered.
+        assert!(send(serde_json::json!({
+            "jsonrpc": "2.0", "id": "x".repeat(MAX_ID_BYTES + 1), "method": "textDocument/definition", "params": {}
+        }))
+        .is_err());
+        // An id JavaScript cannot tell from its neighbour is not kept: that request cannot be answered.
+        assert!(
+            send(answer(
+                9_007_199_254_740_993_u64.into(),
+                serde_json::json!([null])
+            ))
+            .is_err()
+        );
+        assert!(send(answer(5.into(), serde_json::json!([null, null]))).is_ok());
+        assert!(
+            send(answer(5.into(), serde_json::json!([null, null]))).is_err(),
+            "answered once only"
+        );
+        // An error says nothing: it passes. A number the page keeps as a double is the same id.
+        assert!(send(serde_json::json!({ "jsonrpc": "2.0", "id": 6.0, "error": { "code": -32601, "message": "no" } })).is_ok());
+        let folder = |uri: &str| serde_json::json!([{ "uri": uri, "name": "x" }]);
+        assert!(send(answer("f".into(), folder(&elsewhere))).is_err());
+        assert!(send(answer("f".into(), folder(&uri))).is_ok());
+        host.stop(handle);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1026,12 +1419,42 @@ while True:
         assert_eq!(file_uri_path("https://example.com/x"), None);
         assert_eq!(file_uri_path("file://relative"), None);
         assert_eq!(file_uri_path("file:///bad%zz"), None);
+        assert_eq!(
+            file_uri_path("file:///a%+1"),
+            None,
+            "a sign is no hex digit"
+        );
         let mut found = Vec::new();
         collect_locations(
             &serde_json::json!([{"uri": "file:///a.rs"}, {"targetUri": "file:///b.rs", "originSelectionRange": {}}]),
             &mut found,
         );
         assert_eq!(found, vec![PathBuf::from("/a.rs"), PathBuf::from("/b.rs")]);
+    }
+
+    #[test]
+    fn ids_are_kept_exactly_and_only_within_what_javascript_tells_apart() {
+        let key = |id: serde_json::Value| id_key(&id);
+        assert_eq!(key(5.into()), Some("5".into()));
+        assert_eq!(
+            key(serde_json::json!(5.0)),
+            key(5.into()),
+            "the page may write 5 as 5.0"
+        );
+        assert_ne!(key("5".into()), key(5.into()));
+        assert_eq!(key((-3).into()), Some("-3".into()));
+        assert!(key(9_007_199_254_740_991_u64.into()).is_some());
+        assert_eq!(
+            key(9_007_199_254_740_992_u64.into()),
+            None,
+            "2^53 + 1 would read as 2^53"
+        );
+        assert_eq!(key(serde_json::json!(9_007_199_254_740_992.0)), None);
+        assert_eq!(key(serde_json::json!(1.5)), None);
+        assert_eq!(key(serde_json::json!(1e300)), None);
+        assert_eq!(key("x".repeat(MAX_ID_BYTES + 1).into()), None);
+        assert_eq!(key(serde_json::json!({ "a": 1 })), None);
+        assert_eq!(key(serde_json::Value::Null), None);
     }
 
     #[test]
@@ -1298,6 +1721,11 @@ while True:
                 {"title": "a", "command": "fix", "arguments": [1.0, {"k": "v"}]},
                 {"title": "b", "kind": "quickfix", "command": {"title": "b", "command": "organize"}},
             ]),
+        );
+        // A key `Command` does not name is refused, and leaves the offer standing.
+        assert!(
+            execute(serde_json::json!({"command": "fix", "arguments": [1, {"k": "v"}], "Arguments": [9]}))
+                .is_err()
         );
         // `1.0` comes back from the page as `1`.
         assert!(
