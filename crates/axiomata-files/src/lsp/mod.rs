@@ -56,6 +56,12 @@
 //! the protocol's trace levels, nothing else.
 //! And no request reuses the id of one still waiting for its answer, so every
 //! answer is read as the answer to its own request; a notification has none.
+//! Since only an answer frees an id, a server whose waiting requests fill up
+//! (4096, or 256 whose answers are read here) while the oldest has waited five
+//! minutes has stopped answering, or drops answers: it is stopped, and the page
+//! hears it exited once its output ends (the editor's clients then start a
+//! fresh one). Stopping a server never waits for it, so one that no longer
+//! reads its input holds up nothing but the writes to it, until it is killed.
 //!
 //! What passes as the page wrote it, only written anew: the rest of every
 //! request — positions, the text of its documents, the rest of a resolved item —
@@ -74,6 +80,34 @@
 
 pub mod framing;
 pub mod servers;
+
+/// What the tests of this module and its parts share.
+#[cfg(test)]
+mod scratch {
+    use std::path::{Path, PathBuf};
+
+    /// A test's folder, removed when the test ends (passed or not).
+    pub(crate) struct Scratch(pub(crate) PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
@@ -99,6 +133,8 @@ pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const JANITOR_EVERY: Duration = Duration::from_secs(30);
 /// How long a server gets to exit after `shutdown`/`exit` before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How long a dropped host waits past [`EXIT_GRACE`] for its killed servers to be reaped.
+const REAP_GRACE: Duration = Duration::from_secs(1);
 /// Sent to the page when a server's output ends, so the client can tell the
 /// user and forget the server. `$/` is the protocol's prefix for
 /// implementation-specific messages.
@@ -120,6 +156,8 @@ pub const ALLOWED_METHODS: &[&str] = &[
     "textDocument/didOpen",
     "textDocument/didChange",
     "textDocument/didClose",
+    // A save: rust-analyzer runs its check on it (the Rust client, `axiomata-editor`).
+    "textDocument/didSave",
     // ED6.2
     "textDocument/hover",
     "textDocument/definition",
@@ -179,6 +217,7 @@ const NOTIFICATIONS: &[&str] = &[
     "textDocument/didOpen",
     "textDocument/didChange",
     "textDocument/didClose",
+    "textDocument/didSave",
 ];
 /// The keys an `initialize`'s `params` may have: the protocol's, without `initializationOptions`.
 const INITIALIZE_KEYS: &[&str] = &[
@@ -212,6 +251,9 @@ const COMPLETION_RESOLVE: &str = "completionItem/resolve";
 const ACTION_RESOLVE: &str = "codeAction/resolve";
 /// Most requests of the page's one server may have waiting for their answer.
 const MAX_IN_FLIGHT: usize = 4096;
+/// How long the oldest of a full set of waiting requests may wait before its server counts as hung and is stopped:
+/// an id is freed only by its answer, so a server that stopped answering would otherwise refuse every request.
+const HUNG_AFTER: Duration = Duration::from_secs(5 * 60);
 /// The keys a code-action request's `params` may have.
 const CODE_ACTION_KEYS: &[&str] = &[
     "textDocument",
@@ -286,7 +328,7 @@ struct Server {
     watched: HashMap<String, Watch>,
     /// Ids ([`id_key`]) of every request of the page's still waiting for its answer: none is used twice at once, so
     /// an answer is always read as the answer to the request it belongs to.
-    in_flight: HashSet<String>,
+    in_flight: HashMap<String, Instant>,
     /// The server's own requests the page has not answered yet: id ([`id_key`]) and what each asks.
     asked: HashMap<String, Asked>,
     /// Commands the server offered in a code-action answer, not yet executed (L18).
@@ -548,7 +590,7 @@ impl LspHost {
                 open: 0,
                 idle_since: Some(Instant::now()),
                 watched: HashMap::new(),
-                in_flight: HashSet::new(),
+                in_flight: HashMap::new(),
                 asked: HashMap::new(),
                 offers: Vec::new(),
                 action_requests: 0,
@@ -587,7 +629,8 @@ impl LspHost {
     /// folder, a document outside the root, a key that differs from a checked one in case alone, a resolve with
     /// `data` the server did not give, a code action with diagnostics it did not publish, an id the editor does not
     /// send or one still waiting for its answer (see the module docs), or a request while too many answers are
-    /// pending; [`FilesError::Io`] when writing fails.
+    /// pending — a server whose oldest waiting request has waited too long is then stopped; [`FilesError::Io`] when
+    /// writing fails.
     pub fn send(&self, handle: u64, page: &str, message: &str) -> Result<(), FilesError> {
         if message.len() > framing::MAX_MESSAGE_BYTES {
             return Err(refused(handle, "a message larger than the limit"));
@@ -718,6 +761,8 @@ impl LspHost {
                 _ => {}
             }
         }
+        let watched = matches!(method, Some(m) if LOCATION_METHODS.contains(&m))
+            || matches!(method, Some(CODE_ACTION | COMPLETION));
         let stdin = {
             let mut inner = lock(&self.inner);
             let server = inner
@@ -737,17 +782,35 @@ impl LspHost {
             // to an earlier request with the same id (a resolve the server echoes, read as a completion list).
             let request_key = method.and(value.get("id")).and_then(id_key);
             if let Some(key) = &request_key {
-                if server.in_flight.contains(key) {
+                if server.in_flight.contains_key(key) {
                     return Err(refused(handle, "an id still waiting for its answer"));
                 }
-                if server.in_flight.len() >= MAX_IN_FLIGHT {
+                // Full: of the requests that fill it, the oldest shows whether the server still answers.
+                let waiting = if server.in_flight.len() >= MAX_IN_FLIGHT {
+                    Some(longest_wait(server.in_flight.values()))
+                } else if watched && server.watched.len() >= MAX_PENDING_ANSWERS {
+                    Some(longest_wait(
+                        server
+                            .watched
+                            .keys()
+                            .filter_map(|k| server.in_flight.get(k)),
+                    ))
+                } else {
+                    None
+                };
+                if let Some(waiting) = waiting {
+                    if waiting >= HUNG_AFTER
+                        && let Some(hung) = inner.servers.remove(&handle)
+                    {
+                        drop(inner);
+                        kill(hung);
+                        return Err(refused(
+                            handle,
+                            "a language server that stopped answering: it was stopped",
+                        ));
+                    }
                     return Err(refused(handle, "too many requests waiting for an answer"));
                 }
-            }
-            let watched = matches!(method, Some(m) if LOCATION_METHODS.contains(&m))
-                || matches!(method, Some(CODE_ACTION | COMPLETION));
-            if watched && request_key.is_some() && server.watched.len() >= MAX_PENDING_ANSWERS {
-                return Err(refused(handle, "too many requests waiting for an answer"));
             }
             if method == Some(EXECUTE_COMMAND) {
                 take_offer(&mut server.offers, value.get("params"))
@@ -769,7 +832,7 @@ impl LspHost {
                 if let Some(watch) = watch {
                     server.watched.insert(key.clone(), watch);
                 }
-                server.in_flight.insert(key);
+                server.in_flight.insert(key, Instant::now());
             }
             Arc::clone(&server.stdin)
         };
@@ -921,10 +984,15 @@ impl LspHost {
 }
 
 impl Drop for LspHost {
+    /// Stops every server and waits until each has exited or was killed — about the grace a stop gives (two
+    /// seconds), as they stop side by side: an app that ends right after its host must not leave one running. A
+    /// server stuck in the kernel, which not even a kill ends at once, is waited for no longer than that.
     fn drop(&mut self) {
         let servers: Vec<Server> = lock(&self.inner).servers.drain().map(|(_, s)| s).collect();
-        for server in servers {
-            stop(server);
+        let reapers: Vec<_> = servers.into_iter().filter_map(stop).collect();
+        let deadline = Instant::now() + EXIT_GRACE + REAP_GRACE;
+        while reapers.iter().any(|reaper| !reaper.is_finished()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -1423,13 +1491,34 @@ fn page_uri_path(uri: &str) -> Option<PathBuf> {
     parts_plain.then_some(path)
 }
 
+/// How long the longest of `since` has waited ([`Duration::ZERO`] for none).
+fn longest_wait<'a>(since: impl Iterator<Item = &'a Instant>) -> Duration {
+    since.map(Instant::elapsed).max().unwrap_or_default()
+}
+
+/// Ends a server that stopped answering: it is not asked to shut down, as it may no longer read what it is sent (and
+/// a write to a full pipe would wait for ever). Its output then ends, and the page hears it exited.
+fn kill(server: Server) {
+    let mut child = server.child;
+    drop(server.stdin);
+    let _ = child.kill();
+    // Killed, it is reaped at once; never called under the host's lock.
+    let _ = child.wait();
+}
+
 /// Asks a server to shut down and exit, and kills it if it does not.
-fn stop(server: Server) {
-    {
-        let mut stdin = server
-            .stdin
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+///
+/// Nothing here waits for the server: it is called under the host's lock, and a server that reads nothing more
+/// would hold a write to it for ever (as it holds any `send` writing to it then). The request is written aside, and
+/// the kill at the end of the grace frees that write, and any other, with a broken pipe. The price: a server that is
+/// only slow to read, while a `send` waits on it, is killed without having been asked to shut down.
+///
+/// Returns the thread that reaps the server, to wait on (`None` when it was reaped here already).
+fn stop(server: Server) -> Option<thread::JoinHandle<()>> {
+    let stdin = server.stdin;
+    // Without a thread to spare, the request is dropped unsent: the pipe closes, an end of input to the server.
+    let _ = thread::Builder::new().spawn(move || {
+        let mut stdin = stdin.lock().unwrap_or_else(|poison| poison.into_inner());
         for message in [
             r#"{"jsonrpc":"2.0","id":"axiomata-shutdown","method":"shutdown"}"#,
             r#"{"jsonrpc":"2.0","method":"exit"}"#,
@@ -1437,11 +1526,14 @@ fn stop(server: Server) {
             let _ = stdin.write_all(&framing::encode(message));
         }
         let _ = stdin.flush();
-    }
-    // The last clone closes the pipe; a write in flight still holds one.
-    drop(server.stdin);
-    let mut child = server.child;
-    thread::spawn(move || {
+        // The last clone closes the pipe here; a write in flight still holds one.
+    });
+    // The child goes to its reaper once that runs: without a thread to spare, it is killed at once.
+    let (give, take) = std::sync::mpsc::channel::<Child>();
+    let reaper = thread::Builder::new().spawn(move || {
+        let Ok(mut child) = take.recv() else {
+            return;
+        };
         let deadline = Instant::now() + EXIT_GRACE;
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1452,6 +1544,18 @@ fn stop(server: Server) {
         let _ = child.kill();
         let _ = child.wait();
     });
+    let (reaper, child) = match reaper {
+        Ok(reaper) => match give.send(server.child) {
+            Ok(()) => (Some(reaper), None),
+            Err(unsent) => (None, Some(unsent.0)),
+        },
+        Err(_) => (None, Some(server.child)),
+    };
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    reaper
 }
 
 /// Stops servers that sat without an open document for `idle_limit`.
@@ -1490,6 +1594,7 @@ pub fn overrides_path(axiomata_home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scratch::Scratch;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
 
@@ -1514,6 +1619,13 @@ while True:
         sys.exit(0)
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     sys.stdout.buffer.flush()
+"#;
+
+    /// A server that reads nothing: a write to it waits once the pipe is full.
+    const DEAF_SERVER: &str = r#"#!/usr/bin/env python3
+import time
+while True:
+    time.sleep(60)
 "#;
 
     /// The stand-in that, once told `initialized`, asks for its settings (twice) and the workspace folders, as
@@ -1547,11 +1659,11 @@ while True:
         send(body)
 "#;
 
-    fn setup(name: &str) -> (PathBuf, Root) {
+    fn setup(name: &str) -> (Scratch, Root) {
         setup_with(name, ECHO_SERVER)
     }
 
-    fn setup_with(name: &str, script: &str) -> (PathBuf, Root) {
+    fn setup_with(name: &str, script: &str) -> (Scratch, Root) {
         let dir =
             std::env::temp_dir().join(format!("axiomata-lsp-host-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1563,7 +1675,7 @@ while True:
         let project = dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let root = Root::dir(&project, crate::LinkPolicy::Contained).unwrap();
-        (dir, root)
+        (Scratch(dir), root)
     }
 
     fn channel() -> (Sink, mpsc::Receiver<String>) {
@@ -1829,6 +1941,29 @@ while True:
         assert!(notify(DID_CLOSE, close(uri(&dir.join("secret.rs")))).is_err());
         // A closed document that is still there goes through the guard: a link out of the root is refused.
         assert!(notify(DID_CLOSE, close(uri(&project.join("src/link.rs")))).is_err());
+        // A save names a document like any other: the root's, through the guard.
+        let saved = |uri: String| serde_json::json!({ "textDocument": { "uri": uri }, "text": "fn main() {}" });
+        assert!(
+            notify(
+                "textDocument/didSave",
+                saved(uri(&project.join("src/a.rs")))
+            )
+            .is_ok()
+        );
+        assert!(notify("textDocument/didSave", saved(uri(&dir.join("secret.rs")))).is_err());
+        assert!(
+            notify(
+                "textDocument/didSave",
+                saved(uri(&project.join("src/link.rs")))
+            )
+            .is_err()
+        );
+        let saved_with_id = serde_json::json!({ "jsonrpc": "2.0", "id": 901, "method": "textDocument/didSave",
+            "params": saved(uri(&project.join("src/a.rs"))) });
+        assert!(
+            host.send(handle, "page-a", &saved_with_id.to_string())
+                .is_err()
+        );
         // A notification carries no id: it would wait for an answer that never comes.
         let with_id = serde_json::json!({ "jsonrpc": "2.0", "id": 900, "method": DID_CLOSE,
             "params": close(uri(&project.join("src/a.rs"))) });
@@ -2228,6 +2363,167 @@ while True:
             host.send(handle, "page-a", &request(MAX_PENDING_ANSWERS))
                 .is_err()
         );
+        assert!(host.is_running(handle), "a busy server is not stopped");
+    }
+
+    #[test]
+    fn stopping_a_server_that_reads_nothing_waits_for_nothing() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, root) = setup_with("deaf", DEAF_SERVER);
+        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+        let (sink, _rx) = channel();
+        let Started::Running { handle, .. } = host
+            .start("project:1", &root, "rust", "page-a", sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let file = root.path().join("a.rs");
+        std::fs::write(&file, "").unwrap();
+        // Far more than a pipe holds: the write waits, holding the server's input.
+        let change =
+            serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": { "uri": format!("file://{}", file.display()), "version": 2 },
+            "contentChanges": [{ "text": "x".repeat(4 * 1024 * 1024) }] } })
+            .to_string();
+        thread::scope(|scope| {
+            let writing = scope.spawn(|| host.send(handle, "page-a", &change));
+            thread::sleep(Duration::from_millis(300));
+            assert!(!writing.is_finished(), "the write waits on the full pipe");
+            let started = Instant::now();
+            host.stop(handle);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "stop waits for nothing"
+            );
+            // The kill at the end of the grace frees the write.
+            assert!(writing.join().unwrap().is_err());
+        });
+    }
+
+    #[test]
+    fn a_host_dropped_leaves_no_server_running() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, root) = setup_with("dropped", DEAF_SERVER);
+        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+        let (sink, _rx) = channel();
+        let Started::Running { handle, .. } = host
+            .start("project:1", &root, "rust", "page-a", sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let pid = lock(&host.inner).servers[&handle].child.id();
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(alive());
+        // It neither reads nor exits: only the kill at the end of the grace ends it, and the drop waits for that.
+        drop(host);
+        assert!(!alive(), "gone, and reaped");
+    }
+
+    /// Makes every request of `handle`'s still waiting look as if it had waited `by` longer.
+    fn age(host: &LspHost, handle: u64, by: Duration, only: impl Fn(&str) -> bool) {
+        let mut inner = lock(&host.inner);
+        let server = inner.servers.get_mut(&handle).unwrap();
+        for (key, since) in &mut server.in_flight {
+            if only(key) {
+                *since = since.checked_sub(by).unwrap();
+            }
+        }
+    }
+
+    /// Whether the clock reaches back far enough to make requests look old ([`age`]): not so on a machine booted
+    /// moments ago.
+    fn clock_reaches_back() -> bool {
+        Instant::now().checked_sub(HUNG_AFTER * 2).is_some()
+    }
+
+    #[test]
+    fn a_server_whose_waiting_requests_fill_up_unanswered_is_stopped() {
+        if Command::new("python3").arg("--version").output().is_err() || !clock_reaches_back() {
+            return;
+        }
+        // The stand-in echoes requests back, which answers nothing: they stay waiting.
+        let request = |id: usize, method: &str| {
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} })
+                .to_string()
+        };
+        for (name, method, cap) in [
+            (
+                "hung-watched",
+                "textDocument/definition",
+                MAX_PENDING_ANSWERS,
+            ),
+            ("hung-any", "textDocument/hover", MAX_IN_FLIGHT),
+        ] {
+            let (dir, root) = setup(name);
+            let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+            let (sink, rx) = channel();
+            let Started::Running { handle, .. } = host
+                .start("project:1", &root, "rust", "page-a", sink)
+                .unwrap()
+            else {
+                panic!()
+            };
+            for id in 0..cap {
+                host.send(handle, "page-a", &request(id, method)).unwrap();
+            }
+            // Full but answered lately: refused, and still running.
+            age(&host, handle, HUNG_AFTER / 2, |_| true);
+            assert!(host.send(handle, "page-a", &request(cap, method)).is_err());
+            assert!(host.is_running(handle), "{name}");
+            // Full, and the oldest waited past the limit: stopped, and the page hears it exited.
+            age(&host, handle, HUNG_AFTER / 2, |key| key == "0");
+            assert!(host.send(handle, "page-a", &request(cap, method)).is_err());
+            assert!(!host.is_running(handle), "{name}");
+            assert!(
+                rx.iter().any(|message| message == EXITED_NOTIFICATION),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_requests_that_fill_up_tell_whether_a_server_hangs() {
+        if Command::new("python3").arg("--version").output().is_err() || !clock_reaches_back() {
+            return;
+        }
+        let (dir, root) = setup("hung-other");
+        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+        let (sink, _rx) = channel();
+        let Started::Running { handle, .. } = host
+            .start("project:1", &root, "rust", "page-a", sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let request = |id: usize, method: &str| {
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} })
+                .to_string()
+        };
+        // An old hover waits, the definitions that fill their limit are fresh: the server is busy, not hung.
+        host.send(handle, "page-a", &request(0, "textDocument/hover"))
+            .unwrap();
+        age(&host, handle, HUNG_AFTER, |_| true);
+        for id in 1..=MAX_PENDING_ANSWERS {
+            host.send(handle, "page-a", &request(id, "textDocument/definition"))
+                .unwrap();
+        }
+        assert!(
+            host.send(handle, "page-a", &request(9999, "textDocument/definition"))
+                .is_err()
+        );
+        assert!(host.is_running(handle));
     }
 
     #[test]

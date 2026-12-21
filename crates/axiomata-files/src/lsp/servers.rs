@@ -434,9 +434,10 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lsp::scratch::Scratch;
     use std::os::unix::fs::PermissionsExt;
 
-    fn bin_dir(name: &str, programs: &[&str]) -> PathBuf {
+    fn bin_dir(name: &str, programs: &[&str]) -> (Scratch, PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("axiomata-lsp-bin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -446,7 +447,7 @@ mod tests {
             std::fs::write(&file, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        dir
+        (Scratch(dir.clone()), dir)
     }
 
     #[test]
@@ -466,7 +467,7 @@ mod tests {
 
     #[test]
     fn the_first_installed_candidate_wins() {
-        let dir = bin_dir("first", &["pyright-langserver", "pylsp"]);
+        let (_scratch, dir) = bin_dir("first", &["pyright-langserver", "pylsp"]);
         let found = resolve("python", &Overrides::default(), std::slice::from_ref(&dir));
         assert_eq!(
             found,
@@ -491,7 +492,7 @@ mod tests {
 
     #[test]
     fn overrides_replace_or_turn_off_a_server() {
-        let dir = bin_dir("override", &["my-ra", "rust-analyzer"]);
+        let (_scratch, dir) = bin_dir("override", &["my-ra", "rust-analyzer"]);
         let overrides: Overrides = serde_json::from_str(
             r#"{"servers": {"rust-analyzer": {"command": ["my-ra", "--log"]}, "typescript": false}}"#,
         )
@@ -521,7 +522,7 @@ mod tests {
 
     #[test]
     fn a_missing_override_file_is_no_override_and_a_broken_one_says_so() {
-        let dir = bin_dir("file", &[]);
+        let (_scratch, dir) = bin_dir("file", &[]);
         assert!(
             Overrides::load(&dir.join("lsp.json"))
                 .unwrap()
@@ -554,6 +555,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("axiomata-lsp-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        let _scratch = Scratch(base.clone());
         let keg = base.join("Cellar/pyright/1.1/libexec/lib/node_modules/pyright/index.js");
         let brew = base.join("Cellar/rust-analyzer/2026/bin/rust-analyzer");
         for file in [&keg, &brew] {
