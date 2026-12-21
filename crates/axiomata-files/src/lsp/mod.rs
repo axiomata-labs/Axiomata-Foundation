@@ -34,11 +34,33 @@
 //! written anew: a server whose JSON reader takes the first of two equal keys,
 //! or matches keys in any case, reads nothing that was not checked.
 //!
+//! The documents a request names are the root's, since a server reads what it
+//! is pointed at and its hover, completion or diagnostics bring it back to the
+//! page: a request's `textDocument` must be a file the file guard gives out
+//! ([`Root::resolve`], its links included; one not saved yet in a folder of the
+//! root counts, and a `didClose` of one that is gone goes by its path alone),
+//! named by a plain `file://` URI (only
+//! the characters an encoder leaves, so no `?`, `#`, `\` or space a server
+//! would read otherwise; no escaped `/`, no empty, `.` or `..` part). An item
+//! sent back to be resolved carries its `data` (if any) only as the server gave
+//! it in its latest completion or code-action answer — what goes out is the
+//! server's own copy — since a server's `data` can name any file. A code-action
+//! request carries back diagnostics only as the server last published them for
+//! the document, its own copies going out, as a server may copy what they hold
+//! into the actions it offers. No key of a
+//! request's parameters or of its `textDocument` may differ from `textDocument`,
+//! `uri` or `data` in case alone, or be other than ASCII, as a reader that
+//! ignores case would take it for the checked one; a code action's parameters
+//! and its `context` have only the protocol's keys, spelled exactly; parameters
+//! are an object. An `initialize` names a language tag as its `locale` and one of
+//! the protocol's trace levels, nothing else.
+//! And no request reuses the id of one still waiting for its answer, so every
+//! answer is read as the answer to its own request; a notification has none.
+//!
 //! What passes as the page wrote it, only written anew: the rest of every
-//! request — the documents and positions it names (their URIs are not held to
-//! the root), their text, the items it resolves — error answers, and answers to
-//! the server's other requests. An id must be a short string or a whole
-//! number below 2^53.
+//! request — positions, the text of its documents, the rest of a resolved item —
+//! error answers, and answers to the server's other requests. An id must be a short string or a
+//! whole number below 2^53.
 //!
 //! Every message, open and close must name the page that started the server; at
 //! most [`MAX_SERVERS`] run at once, and another page restarts a server at most
@@ -137,7 +159,7 @@ pub const LOCATION_METHODS: &[&str] = &[
 
 /// Most files outside the roots one server may make readable (L11).
 const MAX_FOREIGN: usize = 4096;
-/// Most location and code-action requests of one server waiting for their answer.
+/// Most location, code-action and completion requests of one server waiting for their answer.
 const MAX_PENDING_ANSWERS: usize = 256;
 /// Most requests of one server waiting for the page's answer; past it, a new one cannot be answered.
 const MAX_ASKED: usize = 256;
@@ -149,6 +171,15 @@ const WORKSPACE_FOLDERS: &str = "workspace/workspaceFolders";
 const REQUEST_KEYS: &[&str] = &["jsonrpc", "id", "method", "params"];
 /// The keys an answer of the page's may have.
 const ANSWER_KEYS: &[&str] = &["jsonrpc", "id", "result", "error"];
+/// The notifications the page may send: they carry no id (one would wait for an answer that never comes).
+const NOTIFICATIONS: &[&str] = &[
+    "initialized",
+    "exit",
+    "$/cancelRequest",
+    "textDocument/didOpen",
+    "textDocument/didChange",
+    "textDocument/didClose",
+];
 /// The keys an `initialize`'s `params` may have: the protocol's, without `initializationOptions`.
 const INITIALIZE_KEYS: &[&str] = &[
     "processId",
@@ -161,6 +192,8 @@ const INITIALIZE_KEYS: &[&str] = &[
     "workspaceFolders",
     "workDoneToken",
 ];
+/// Longest `locale` an `initialize` may name (a language tag such as `de-DE`).
+const MAX_LOCALE_CHARS: usize = 35;
 /// The keys a workspace folder may have.
 const FOLDER_KEYS: &[&str] = &["uri", "name"];
 /// The keys an `executeCommand`'s `params` may have.
@@ -171,6 +204,34 @@ const MAX_ID_BYTES: usize = 256;
 const MAX_ID_NUMBER: u64 = 1 << 53;
 /// Why an answer is refused that answers nothing the server asked.
 const NOT_ASKED: &str = "an answer to no request of the server's";
+/// The request whose answers give the `data` a `completionItem/resolve` may send back.
+const COMPLETION: &str = "textDocument/completion";
+/// Sends back a completion item to be resolved.
+const COMPLETION_RESOLVE: &str = "completionItem/resolve";
+/// Sends back a code action to be resolved.
+const ACTION_RESOLVE: &str = "codeAction/resolve";
+/// Most requests of the page's one server may have waiting for their answer.
+const MAX_IN_FLIGHT: usize = 4096;
+/// The keys a code-action request's `params` may have.
+const CODE_ACTION_KEYS: &[&str] = &[
+    "textDocument",
+    "range",
+    "context",
+    "workDoneToken",
+    "partialResultToken",
+];
+/// The keys its `context` may have.
+const CONTEXT_KEYS: &[&str] = &["diagnostics", "only", "triggerKind"];
+/// The notification a server publishes a document's diagnostics in.
+const PUBLISH_DIAGNOSTICS: &str = "textDocument/publishDiagnostics";
+/// Most documents whose published diagnostics one server keeps; past it, the oldest kept is dropped.
+const MAX_PUBLISHED_DOCUMENTS: usize = 4096;
+/// Most `data` values kept from one completion or code-action answer; an item past it cannot be resolved.
+const MAX_DATA: usize = 16_384;
+/// The keys that point a server at a file: none may be spelled otherwise in case alone.
+const CHECKED_KEYS: &[&str] = &["textDocument", "uri", "data"];
+/// The notification that closes a document: it may name a file that is gone by now.
+const DID_CLOSE: &str = "textDocument/didClose";
 /// Why a message is refused for a server the page does not run.
 const NO_SERVER: &str = "no such language server for this page";
 /// Most commands one server may have on offer at once (L18).
@@ -214,20 +275,33 @@ struct Server {
     key: (String, &'static str),
     /// The page that started it (see the module doc).
     page: String,
-    root_path: PathBuf,
+    /// The root it serves: every document the page names must be one of its files.
+    root: Arc<Root>,
     child: Child,
     /// Shared so a write does not hold the host's lock (a full pipe would stall every command).
     stdin: Arc<Mutex<ChildStdin>>,
     open: usize,
     idle_since: Option<Instant>,
-    /// Ids of requests in flight whose answers are read here, and what each asked.
+    /// Ids ([`id_key`]) of requests in flight whose answers are read here, and what each asked.
     watched: HashMap<String, Watch>,
+    /// Ids ([`id_key`]) of every request of the page's still waiting for its answer: none is used twice at once, so
+    /// an answer is always read as the answer to the request it belongs to.
+    in_flight: HashSet<String>,
     /// The server's own requests the page has not answered yet: id ([`id_key`]) and what each asks.
     asked: HashMap<String, Asked>,
     /// Commands the server offered in a code-action answer, not yet executed (L18).
     offers: Vec<Offer>,
     /// How many code-action requests were sent: the latest one's answer counts ([`Watch::Actions`]).
     action_requests: u64,
+    /// How many completion requests were sent: the latest one's answer counts ([`Watch::Completions`]).
+    completion_requests: u64,
+    /// The `data` of the items in the latest completion answer: the only ones a resolve may send back.
+    completion_data: Arc<Vec<serde_json::Value>>,
+    /// The `data` of the code actions in the latest code-action answer: the only ones a resolve may send back.
+    action_data: Arc<Vec<serde_json::Value>>,
+    /// The diagnostics the server last published for each document (its URI as written): the only ones a code-action
+    /// request may carry back. In the order first published, so the oldest goes first past the limit.
+    published: Vec<(String, Arc<Vec<serde_json::Value>>)>,
     /// Files the server named in a location answer: readable, read-only (L11).
     foreign: HashSet<PathBuf>,
     /// The only folders outside the roots such a file may lie in
@@ -243,6 +317,9 @@ enum Watch {
     /// Code actions (`textDocument/codeAction`, the n-th sent): the answer to the
     /// latest one replaces the commands on offer; an older one arriving late is ignored.
     Actions(u64),
+    /// Completions (`textDocument/completion`, the n-th sent): the answer to the latest one gives the `data` a
+    /// resolve may send back.
+    Completions(u64),
 }
 
 /// What a request of the server's asks the page for, as far as its answer is checked ([`answer_fits`]).
@@ -406,7 +483,7 @@ impl LspHost {
             return Ok(Started::Running {
                 handle: *handle,
                 server: server.to_string(),
-                root_path: running.root_path.clone(),
+                root_path: running.root.path().to_path_buf(),
             });
         }
         let restarting = inner.servers.values().any(|s| s.key == key);
@@ -465,15 +542,20 @@ impl LspHost {
             Server {
                 key,
                 page: page.to_string(),
-                root_path: root.path().to_path_buf(),
+                root: Arc::new(root.clone()),
                 child,
                 stdin: Arc::new(Mutex::new(stdin)),
                 open: 0,
                 idle_since: Some(Instant::now()),
                 watched: HashMap::new(),
+                in_flight: HashSet::new(),
                 asked: HashMap::new(),
                 offers: Vec::new(),
                 action_requests: 0,
+                completion_requests: 0,
+                completion_data: Arc::default(),
+                action_data: Arc::default(),
+                published: Vec::new(),
                 foreign: HashSet::new(),
                 toolchain,
             },
@@ -502,20 +584,33 @@ impl LspHost {
     /// one that is not a JSON object, a method outside [`ALLOWED_METHODS`], a
     /// server that is not running or not this page's, a command the server did not offer, an `initialize` with
     /// settings or another folder, an answer to no request of the server's or one that carries settings or another
-    /// folder (see the module docs), or a location or code-action request while too many answers are pending;
-    /// [`FilesError::Io`] when writing fails.
+    /// folder, a document outside the root, a key that differs from a checked one in case alone, a resolve with
+    /// `data` the server did not give, a code action with diagnostics it did not publish, an id the editor does not
+    /// send or one still waiting for its answer (see the module docs), or a request while too many answers are
+    /// pending; [`FilesError::Io`] when writing fails.
     pub fn send(&self, handle: u64, page: &str, message: &str) -> Result<(), FilesError> {
         if message.len() > framing::MAX_MESSAGE_BYTES {
             return Err(refused(handle, "a message larger than the limit"));
         }
-        let value: serde_json::Value =
+        let mut value: serde_json::Value =
             serde_json::from_str(message).map_err(|_| refused(handle, "not a JSON-RPC message"))?;
         if !allowed(&value) {
             return Err(refused(handle, "a message the editor does not send"));
         }
-        let method = value.get("method").and_then(serde_json::Value::as_str);
-        // A request's id is kept until its answer (`watched`): one the editor would never send could be any size.
-        if method.is_some() && value.get("id").is_some_and(|id| id_key(id).is_none()) {
+        // Owned: a resolve's `data` is swapped for the server's own copy below.
+        let method = value
+            .get("method")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let method = method.as_deref();
+        // A request's id is kept until its answer (`in_flight`): one the editor would never send could be any size, and
+        // a notification's would never be answered.
+        let notification = method.is_some_and(|m| NOTIFICATIONS.contains(&m));
+        if method.is_some()
+            && value
+                .get("id")
+                .is_some_and(|id| notification || id_key(id).is_none())
+        {
             return Err(refused(handle, "an id the editor does not send"));
         }
         let answering = match method {
@@ -529,9 +624,10 @@ impl LspHost {
         };
         // What the answer was checked against: it must still be what the server asks when the answer goes out.
         let mut checked = None;
-        if answering.is_some() || method == Some("initialize") {
-            // Checked outside the host's lock: a message can be large, and every server's traffic waits on that lock.
-            let (root, asked) = {
+        {
+            // Checked outside the host's lock: a message can be large, the file guard asks the disk, and every
+            // server's traffic waits on that lock.
+            let (root, asked, issued, published) = {
                 let inner = lock(&self.inner);
                 let server = inner
                     .servers
@@ -541,24 +637,85 @@ impl LspHost {
                 let asked = answering
                     .as_ref()
                     .and_then(|key| server.asked.get(key).copied());
-                (server.root_path.clone(), asked)
+                let issued = match method {
+                    Some(COMPLETION_RESOLVE) => Some(Arc::clone(&server.completion_data)),
+                    Some(ACTION_RESOLVE) => Some(Arc::clone(&server.action_data)),
+                    _ => None,
+                };
+                let published = (method == Some(CODE_ACTION)).then(|| {
+                    let uri = value
+                        .get("params")
+                        .and_then(|p| p.get("textDocument"))
+                        .and_then(|d| d.get("uri"))
+                        .and_then(serde_json::Value::as_str);
+                    server
+                        .published
+                        .iter()
+                        .find(|(kept, _)| Some(kept.as_str()) == uri)
+                        .map(|(_, diagnostics)| Arc::clone(diagnostics))
+                        .unwrap_or_default()
+                });
+                (Arc::clone(&server.root), asked, issued, published)
             };
-            match (&answering, asked) {
-                (Some(_), None) => return Err(refused(handle, NOT_ASKED)),
-                (Some(_), Some(asked)) => {
-                    if !answer_fits(asked, &value, &root) {
+            if method.is_some() && value.get("params").is_some_and(aliases_a_checked_key) {
+                return Err(refused(
+                    handle,
+                    "a key that differs from a checked one in case alone",
+                ));
+            }
+            if let Some(issued) = issued
+                && let Some(data) = value.get_mut("params").and_then(|p| p.get_mut("data"))
+                && !data.is_null()
+            {
+                // The server's own copy goes out: the page keeps it in JavaScript, which may have changed a number.
+                let Some(own) = issued.iter().find(|own| same_json(own, data)) else {
+                    return Err(refused(handle, "data the server did not give"));
+                };
+                *data = own.clone();
+            }
+            // A code action's diagnostics only as the server published them, its own copies going out: a server may
+            // copy what they carry into the actions it offers, which would then offer what the page wrote.
+            if let Some(published) = published
+                && let Some(diagnostics) = value
+                    .get_mut("params")
+                    .and_then(|p| p.get_mut("context"))
+                    .and_then(|c| c.get_mut("diagnostics"))
+            {
+                // Never more than were published: the editor sends each once, and a long list of copies would make
+                // every one a search through them all.
+                let Some(list) = diagnostics
+                    .as_array_mut()
+                    .filter(|list| list.len() <= published.len())
+                else {
+                    return Err(refused(handle, "diagnostics the server did not publish"));
+                };
+                for diagnostic in list {
+                    let Some(own) = published.iter().find(|own| same_json(own, diagnostic)) else {
+                        return Err(refused(handle, "diagnostics the server did not publish"));
+                    };
+                    *diagnostic = own.clone();
+                }
+            }
+            match (&answering, asked, method) {
+                (Some(_), None, _) => return Err(refused(handle, NOT_ASKED)),
+                (Some(_), Some(asked), _) => {
+                    if !answer_fits(asked, &value, root.path()) {
                         return Err(refused(handle, "an answer with settings or another folder"));
                     }
                     checked = Some(asked);
                 }
-                (None, _) => {
-                    if !initialize_fits(value.get("params"), &root) {
-                        return Err(refused(
-                            handle,
-                            "an initialize with settings or another folder",
-                        ));
-                    }
+                (None, _, Some(method)) if !documents_fit(method, value.get("params"), &root) => {
+                    return Err(refused(handle, "a file outside the root"));
                 }
+                (None, _, Some("initialize"))
+                    if !initialize_fits(value.get("params"), root.path()) =>
+                {
+                    return Err(refused(
+                        handle,
+                        "an initialize with settings or another folder",
+                    ));
+                }
+                _ => {}
             }
         }
         let stdin = {
@@ -576,25 +733,43 @@ impl LspHost {
                 }
                 server.asked.remove(key);
             }
+            // A request's id must be free: an answer is then read as the answer to this request alone, never as one
+            // to an earlier request with the same id (a resolve the server echoes, read as a completion list).
+            let request_key = method.and(value.get("id")).and_then(id_key);
+            if let Some(key) = &request_key {
+                if server.in_flight.contains(key) {
+                    return Err(refused(handle, "an id still waiting for its answer"));
+                }
+                if server.in_flight.len() >= MAX_IN_FLIGHT {
+                    return Err(refused(handle, "too many requests waiting for an answer"));
+                }
+            }
+            let watched = matches!(method, Some(m) if LOCATION_METHODS.contains(&m))
+                || matches!(method, Some(CODE_ACTION | COMPLETION));
+            if watched && request_key.is_some() && server.watched.len() >= MAX_PENDING_ANSWERS {
+                return Err(refused(handle, "too many requests waiting for an answer"));
+            }
             if method == Some(EXECUTE_COMMAND) {
                 take_offer(&mut server.offers, value.get("params"))
                     .ok_or_else(|| refused(handle, "a command the server did not offer"))?;
             }
-            let watch = match method {
-                Some(m) if LOCATION_METHODS.contains(&m) => Some(Watch::Locations),
-                Some(CODE_ACTION) => {
-                    server.action_requests += 1;
-                    Some(Watch::Actions(server.action_requests))
+            if let Some(key) = request_key {
+                let watch = match method {
+                    Some(CODE_ACTION) => {
+                        server.action_requests += 1;
+                        Some(Watch::Actions(server.action_requests))
+                    }
+                    Some(COMPLETION) => {
+                        server.completion_requests += 1;
+                        Some(Watch::Completions(server.completion_requests))
+                    }
+                    _ if watched => Some(Watch::Locations),
+                    _ => None,
+                };
+                if let Some(watch) = watch {
+                    server.watched.insert(key.clone(), watch);
                 }
-                _ => None,
-            };
-            if let Some(watch) = watch
-                && let Some(id) = value.get("id")
-            {
-                if server.watched.len() >= MAX_PENDING_ANSWERS {
-                    return Err(refused(handle, "too many requests waiting for an answer"));
-                }
-                server.watched.insert(id.to_string(), watch);
+                server.in_flight.insert(key);
             }
             Arc::clone(&server.stdin)
         };
@@ -768,6 +943,9 @@ fn allowed(message: &serde_json::Value) -> bool {
     match object.get("method") {
         Some(method) => {
             only_keys(object, REQUEST_KEYS)
+                && object
+                    .get("params")
+                    .is_none_or(|params| params.is_null() || params.is_object())
                 && method
                     .as_str()
                     .is_some_and(|m| ALLOWED_METHODS.contains(&m))
@@ -802,8 +980,7 @@ fn pump(
 ) {
     while let Ok(Some(message)) = framing::read_message(&mut stdout) {
         if let Some(inner) = inner.upgrade() {
-            note_request(&inner, handle, &message);
-            note_answer(&inner, handle, &message);
+            note_message(&inner, handle, &message);
         }
         sink(message);
     }
@@ -825,18 +1002,29 @@ struct Head<'a> {
     method: Option<std::borrow::Cow<'a, str>>,
 }
 
-/// If `message` is a request of the server's, keeps its id and what it asks: only it may be answered, and how is
-/// checked ([`answer_fits`]). Kept before the page sees the request, so an answer can never come before it. A request
-/// whose id is not kept ([`id_key`]), or one past [`MAX_ASKED`], cannot be answered.
-fn note_request(inner: &Mutex<Inner>, handle: u64, message: &str) {
-    let Ok(Head {
-        id: Some(id),
-        method: Some(method),
-    }) = serde_json::from_str::<Head>(message)
-    else {
+/// Reads what a server's `message` means for the page's next messages, before the page sees it. A request of the
+/// server's: its id and what it asks are kept, as only it may be answered and how is checked ([`answer_fits`]) — a
+/// request whose id is not kept ([`id_key`]), or one past [`MAX_ASKED`], cannot be answered. An answer to the page:
+/// read for what it gives ([`note_answer`]), and only then is its id free again.
+fn note_message(inner: &Mutex<Inner>, handle: u64, message: &str) {
+    let Ok(Head { id, method }) = serde_json::from_str::<Head>(message) else {
+        return;
+    };
+    if method.as_deref() == Some(PUBLISH_DIAGNOSTICS) {
+        note_diagnostics(inner, handle, message);
+        return;
+    }
+    let Some(id) = id else {
         return;
     };
     let Some(key) = id_key(&id) else {
+        return;
+    };
+    let Some(method) = method else {
+        note_answer(inner, handle, &key, message);
+        if let Some(server) = lock(inner).servers.get_mut(&handle) {
+            server.in_flight.remove(&key);
+        }
         return;
     };
     let asked = match method.as_ref() {
@@ -850,6 +1038,39 @@ fn note_request(inner: &Mutex<Inner>, handle: u64, message: &str) {
     {
         server.asked.insert(key, asked);
     }
+}
+
+/// Keeps the diagnostics a server published for a document: a code-action request may carry back only these, as the
+/// server gave them. Parsed outside the host's lock.
+fn note_diagnostics(inner: &Mutex<Inner>, handle: u64, message: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
+        return;
+    };
+    let params = value.get("params");
+    let Some(uri) = params
+        .and_then(|p| p.get("uri"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return;
+    };
+    let diagnostics: Vec<serde_json::Value> = params
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(serde_json::Value::as_array)
+        .map(|list| list.iter().take(MAX_DATA).cloned().collect())
+        .unwrap_or_default();
+    let diagnostics = Arc::new(diagnostics);
+    let mut guard = lock(inner);
+    let Some(server) = guard.servers.get_mut(&handle) else {
+        return;
+    };
+    if let Some(kept) = server.published.iter_mut().find(|(kept, _)| kept == uri) {
+        kept.1 = diagnostics;
+        return;
+    }
+    if server.published.len() >= MAX_PUBLISHED_DOCUMENTS {
+        server.published.remove(0);
+    }
+    server.published.push((uri.to_string(), diagnostics));
 }
 
 /// An id as both sides keep it, or `None` for one not kept: a string of at most [`MAX_ID_BYTES`], or a whole number
@@ -876,7 +1097,7 @@ fn id_key(id: &serde_json::Value) -> Option<String> {
 /// Whether `uri` is the `file://` URI of `root`.
 fn names_root(uri: &serde_json::Value, root: &Path) -> bool {
     uri.as_str()
-        .and_then(file_uri_path)
+        .and_then(page_uri_path)
         .is_some_and(|path| path == root)
 }
 
@@ -910,6 +1131,16 @@ fn initialize_fits(params: Option<&serde_json::Value>, root: &Path) -> bool {
         && params
             .get("workspaceFolders")
             .is_none_or(|folders| only_root(folders, root))
+        // A language tag and a trace level, nothing a server could take for a file or a setting.
+        && params.get("locale").is_none_or(|locale| {
+            locale.as_str().is_some_and(|tag| {
+                (1..=MAX_LOCALE_CHARS).contains(&tag.len())
+                    && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+        })
+        && params
+            .get("trace")
+            .is_none_or(|trace| matches!(trace.as_str(), Some("off" | "messages" | "verbose")))
 }
 
 /// Whether the page's answer to the server's request for `asked` carries what the editor's clients answer: no
@@ -927,6 +1158,100 @@ fn answer_fits(asked: Asked, answer: &serde_json::Value, root: &Path) -> bool {
     }
 }
 
+/// Whether the document a request of `method` names is `root`'s (see the module docs): its `textDocument` one the
+/// file guard gives out — a closed one that is gone only by its path.
+fn documents_fit(method: &str, params: Option<&serde_json::Value>, root: &Root) -> bool {
+    let Some(params) = params else {
+        return true;
+    };
+    // The diagnostics a code action carries back are checked where they stand, spelled exactly: no twin key elsewhere.
+    if method == CODE_ACTION {
+        let exact = params.as_object().is_some_and(|params| {
+            only_keys(params, CODE_ACTION_KEYS)
+                && params.get("context").is_none_or(|context| {
+                    context
+                        .as_object()
+                        .is_some_and(|context| only_keys(context, CONTEXT_KEYS))
+                })
+        });
+        if !exact {
+            return false;
+        }
+    }
+    if let Some(document) = params.get("textDocument") {
+        let Some(path) = document
+            .get("uri")
+            .and_then(serde_json::Value::as_str)
+            .and_then(page_uri_path)
+        else {
+            return false;
+        };
+        // A closed document may be gone, with its folder: then its path alone is held to the root.
+        let gone = std::fs::symlink_metadata(&path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let given = if method == DID_CLOSE && gone {
+            inside(&path, root.path())
+        } else {
+            gives_out(&path, root)
+        };
+        if !given {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the file guard gives out `path` from `root`: inside it, no `..`, links as the root's policy allows.
+fn gives_out(path: &Path, root: &Root) -> bool {
+    path.strip_prefix(root.path())
+        .ok()
+        .and_then(Path::to_str)
+        .is_some_and(|rel| root.resolve(rel).is_ok())
+}
+
+/// Whether `path` lies in `root` by its spelling: below it, and no `..` on the way.
+fn inside(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+        && !path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+}
+
+/// The `data` values of `items` (and an answer's default one), at most [`MAX_DATA`]: what a resolve may send back.
+fn issued_data(
+    items: &[serde_json::Value],
+    default: Option<&serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    default
+        .into_iter()
+        .chain(items.iter().filter_map(|item| item.get("data")))
+        .filter(|data| !data.is_null())
+        .take(MAX_DATA)
+        .cloned()
+        .collect()
+}
+
+/// Whether `params`, or its `textDocument`, has a key that differs from one of [`CHECKED_KEYS`] in case alone, or one
+/// that is not ASCII (which a reader folding case its own way might take for one). Only there: deeper down, nothing is
+/// checked that a twin key could stand in for.
+fn aliases_a_checked_key(params: &serde_json::Value) -> bool {
+    let aliased = |fields: &serde_json::Map<String, serde_json::Value>| {
+        fields.keys().any(|key| {
+            !key.is_ascii()
+                || CHECKED_KEYS
+                    .iter()
+                    .any(|checked| key != checked && key.eq_ignore_ascii_case(checked))
+        })
+    };
+    params.as_object().is_some_and(|params| {
+        aliased(params)
+            || params
+                .get("textDocument")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(aliased)
+    })
+}
+
 /// Removes the offer an `executeCommand`'s `params` name — exactly (L18) —
 /// and returns it; `None` when nothing on offer matches.
 fn take_offer(offers: &mut Vec<Offer>, params: Option<&serde_json::Value>) -> Option<Offer> {
@@ -939,70 +1264,87 @@ fn take_offer(offers: &mut Vec<Offer>, params: Option<&serde_json::Value>) -> Op
     Some(offers.remove(at))
 }
 
-/// If `message` answers a request being watched ([`Watch`]), reads what it
-/// carries: the files a location answer names become readable (L11), the
-/// commands of a code-action answer go on offer (L18). Parses only while such
-/// a request is open.
-fn note_answer(inner: &Mutex<Inner>, handle: u64, message: &str) {
-    let waiting = lock(inner)
-        .servers
-        .get(&handle)
-        .is_some_and(|s| !s.watched.is_empty());
-    if !waiting {
-        return;
-    }
+/// If `message`, the server's answer with id `key`, answers a request being watched ([`Watch`]), reads what it
+/// carries: the files a location answer names become readable (L11), the commands of a code-action answer go on offer
+/// (L18), and the `data` of a completion or code-action answer is what a resolve may send back. Parsed and read
+/// outside the host's lock, which is taken only to look the request up and to keep what was read.
+fn note_answer(inner: &Mutex<Inner>, handle: u64, key: &str, message: &str) {
+    let watch = {
+        let mut guard = lock(inner);
+        let Some(server) = guard.servers.get_mut(&handle) else {
+            return;
+        };
+        let Some(watch) = server.watched.remove(key) else {
+            return;
+        };
+        watch
+    };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
         return;
     };
-    if value.get("method").is_some() {
-        return;
-    }
-    let Some(id) = value.get("id").map(serde_json::Value::to_string) else {
-        return;
-    };
-    let mut guard = lock(inner);
-    let Some(server) = guard.servers.get_mut(&handle) else {
-        return;
-    };
-    let Some(watch) = server.watched.remove(&id) else {
-        return;
-    };
-    let result = value.get("result").unwrap_or(&serde_json::Value::Null);
-    if let Watch::Actions(nth) = watch {
-        if nth != server.action_requests {
-            return;
-        }
-        server.offers.clear();
-        let items = match result {
-            serde_json::Value::Array(items) => items.as_slice(),
-            single => std::slice::from_ref(single),
-        };
-        for item in items {
-            if server.offers.len() >= MAX_OFFERS {
-                break;
-            }
-            // A `Command` names its command as a string; a `CodeAction` carries a `Command` object.
-            let offer = match item.get("command") {
-                Some(serde_json::Value::String(_)) => Offer::of(item),
-                Some(command) => Offer::of(command),
-                None => None,
+    let result = value.get("result");
+    match watch {
+        Watch::Completions(nth) => {
+            // An error (a cancelled request, say) gives nothing and leaves what an earlier answer gave.
+            let Some(result) = result else {
+                return;
             };
-            server.offers.extend(offer);
+            // A list, or a `CompletionList` whose `itemDefaults` may give the items one `data`.
+            let items = result
+                .as_array()
+                .or_else(|| result.get("items").and_then(serde_json::Value::as_array))
+                .map_or(&[][..], Vec::as_slice);
+            let defaults = result.get("itemDefaults").and_then(|d| d.get("data"));
+            let data = Arc::new(issued_data(items, defaults));
+            if let Some(server) = lock(inner).servers.get_mut(&handle)
+                && server.completion_requests == nth
+            {
+                server.completion_data = data;
+            }
         }
-        return;
-    }
-    let mut paths = Vec::new();
-    if let Some(result) = value.get("result") {
-        collect_locations(result, &mut paths);
-    }
-    // Only what lies in the server's toolchain folders: a project file can make a
-    // server name any path at all (ED6.2 security review).
-    for path in paths {
-        if server.foreign.len() >= MAX_FOREIGN {
-            break;
+        Watch::Actions(nth) => {
+            let result = result.unwrap_or(&serde_json::Value::Null);
+            let items = match result {
+                serde_json::Value::Array(items) => items.as_slice(),
+                single => std::slice::from_ref(single),
+            };
+            let data = Arc::new(issued_data(items, None));
+            // A `Command` names its command as a string; a `CodeAction` carries a `Command` object.
+            let offers: Vec<Offer> = items
+                .iter()
+                .filter_map(|item| match item.get("command") {
+                    Some(serde_json::Value::String(_)) => Offer::of(item),
+                    Some(command) => Offer::of(command),
+                    None => None,
+                })
+                .take(MAX_OFFERS)
+                .collect();
+            if let Some(server) = lock(inner).servers.get_mut(&handle)
+                && server.action_requests == nth
+            {
+                server.offers = offers;
+                server.action_data = data;
+            }
         }
-        if server.toolchain.iter().any(|root| path.starts_with(root)) {
-            server.foreign.insert(path);
+        Watch::Locations => {
+            let mut paths = Vec::new();
+            if let Some(result) = result {
+                collect_locations(result, &mut paths);
+            }
+            let mut guard = lock(inner);
+            let Some(server) = guard.servers.get_mut(&handle) else {
+                return;
+            };
+            // Only what lies in the server's toolchain folders: a project file can make a
+            // server name any path at all (ED6.2 security review).
+            for path in paths {
+                if server.foreign.len() >= MAX_FOREIGN {
+                    break;
+                }
+                if server.toolchain.iter().any(|root| path.starts_with(root)) {
+                    server.foreign.insert(path);
+                }
+            }
         }
     }
 }
@@ -1029,7 +1371,8 @@ fn collect_locations(value: &serde_json::Value, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The path of a `file://` URI, percent-decoded; `None` for anything else.
+/// The path of a `file://` URI, percent-decoded; `None` for anything else. As servers write it: for a URI the page
+/// sends, the host is stricter (see the module docs).
 pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let mut bytes = Vec::with_capacity(rest.len());
@@ -1048,6 +1391,36 @@ pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
     }
     let path = PathBuf::from(String::from_utf8(bytes).ok()?);
     path.is_absolute().then_some(path)
+}
+
+/// What a plain `file://` URI holds unescaped besides letters and digits: what `encodeURIComponent` and a URL
+/// library's path leave as they are, `/` and the `%` of an escape.
+const URI_PLAIN: &[u8] = b"-._~!$&'()*+,;=:@/%";
+
+/// The path of a plain `file://` URI from the page; `None` for anything else: any other character unescaped — a `?`
+/// or `#`, which a server would cut off, a `\`, which a URL library reads as `/`, a space it trims, so that the server
+/// would read another file than the one checked — an escaped `/` or `%`, a control character, or an empty, `.` or `..`
+/// part.
+/// The editor's clients write none of these.
+fn page_uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let plain = rest
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || URI_PLAIN.contains(&b))
+        // No escaped `/`, and no escaped `%`: a server that decodes twice would read `%252e%252e` as `..`.
+        && !rest.to_ascii_lowercase().contains("%2f")
+        && !rest.contains("%25");
+    if !plain {
+        return None;
+    }
+    let path = file_uri_path(uri)?;
+    let text = path.to_str()?;
+    let parts_plain = !text.chars().any(char::is_control)
+        && text
+            .strip_prefix('/')?
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."));
+    parts_plain.then_some(path)
 }
 
 /// Asks a server to shut down and exit, and kills it if it does not.
@@ -1299,6 +1672,8 @@ while True:
             serde_json::json!({ "rootPath": dir.display().to_string() }),
             serde_json::json!({ "workspaceFolders": [{ "uri": uri, "name": "a" }, { "uri": elsewhere, "name": "b" }] }),
             serde_json::json!("not an object"),
+            serde_json::json!({ "rootUri": uri, "locale": "../../etc/x" }),
+            serde_json::json!({ "rootUri": uri, "trace": { "command": "x" } }),
         ] {
             assert!(send(initialize(params.clone())).is_err(), "{params}");
         }
@@ -1308,6 +1683,8 @@ while True:
             "rootUri": uri,
             "rootPath": path,
             "workspaceFolders": [{ "uri": uri, "name": "project" }],
+            "locale": "de-DE",
+            "trace": "off",
             "capabilities": {},
         })))
         .unwrap();
@@ -1374,6 +1751,237 @@ while True:
     }
 
     #[test]
+    fn a_request_names_only_files_of_the_root() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, root) = setup("documents");
+        let project = root.path().to_path_buf();
+        std::fs::write(dir.join("secret.rs"), "const KEY: &str = \"x\";").unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src/a.rs"), "fn a() {}").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.rs"), project.join("src/link.rs")).unwrap();
+        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
+        let (sink, rx) = channel();
+        let Started::Running { handle, .. } = host
+            .start("project:1", &root, "rust", "page-a", sink)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let uri = |path: &Path| format!("file://{}", path.display());
+        let file_of = |project: &Path| project.join("src/a.rs").display().to_string();
+        // Every request a fresh id: the stand-in echoes requests and answers none, so an id stays in flight.
+        let ids = std::cell::Cell::new(0_u64);
+        let request = |method: &str, params: serde_json::Value| {
+            ids.set(ids.get() + 1);
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": ids.get(), "method": method, "params": params });
+            host.send(handle, "page-a", &message.to_string())
+        };
+        let notify = |method: &str, params: serde_json::Value| {
+            let message =
+                serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
+            host.send(handle, "page-a", &message.to_string())
+        };
+        let hover = |uri: String| {
+            request(
+                "textDocument/hover",
+                serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 0, "character": 0 } }),
+            )
+        };
+        assert!(hover(uri(&project.join("src/a.rs"))).is_ok());
+        assert!(
+            hover(uri(&project.join("src/new.rs"))).is_ok(),
+            "a file not saved yet"
+        );
+        assert!(
+            hover(uri(&dir.join("secret.rs"))).is_err(),
+            "outside the root"
+        );
+        assert!(
+            hover(format!("{}/../secret.rs", uri(&project))).is_err(),
+            "out by `..`"
+        );
+        assert!(
+            hover(uri(&project.join("src/link.rs"))).is_err(),
+            "out by a link"
+        );
+        assert!(hover(uri(&project.join("src"))).is_err(), "a folder");
+        assert!(hover("untitled:1".into()).is_err());
+        assert!(
+            request(
+                "textDocument/hover",
+                serde_json::json!({ "textDocument": {} })
+            )
+            .is_err(),
+            "no uri"
+        );
+        let open = |uri: String| {
+            serde_json::json!({
+                "textDocument": { "uri": uri, "languageId": "rust", "version": 1, "text": "/// starts with a slash" }
+            })
+        };
+        assert!(notify("textDocument/didOpen", open(uri(&project.join("src/a.rs")))).is_ok());
+        assert!(notify("textDocument/didOpen", open(uri(&dir.join("secret.rs")))).is_err());
+        // A closed document may be gone with its folder; it is held to the root by its path alone.
+        let close = |uri: String| serde_json::json!({ "textDocument": { "uri": uri } });
+        assert!(notify(DID_CLOSE, close(uri(&project.join("gone/a.rs")))).is_ok());
+        assert!(notify(DID_CLOSE, close(uri(&dir.join("secret.rs")))).is_err());
+        // A closed document that is still there goes through the guard: a link out of the root is refused.
+        assert!(notify(DID_CLOSE, close(uri(&project.join("src/link.rs")))).is_err());
+        // A notification carries no id: it would wait for an answer that never comes.
+        let with_id = serde_json::json!({ "jsonrpc": "2.0", "id": 900, "method": DID_CLOSE,
+            "params": close(uri(&project.join("src/a.rs"))) });
+        assert!(host.send(handle, "page-a", &with_id.to_string()).is_err());
+        // A code action carries back only the diagnostics the server published for the document, as it published
+        // them; what goes out is its own copy.
+        let a_rs = uri(&project.join("src/a.rs"));
+        let published =
+            serde_json::json!({ "message": "unused", "range": {}, "data": { "fix": 1.0 } });
+        let actions = |diagnostics: serde_json::Value| {
+            request(
+                CODE_ACTION,
+                serde_json::json!({ "textDocument": { "uri": a_rs }, "range": {},
+                                    "context": { "diagnostics": diagnostics } }),
+            )
+        };
+        let forged =
+            serde_json::json!({ "message": "unused", "range": {}, "data": { "fix": "/etc/x" } });
+        assert!(actions(serde_json::json!([])).is_ok(), "none carried back");
+        assert!(
+            actions(serde_json::json!([published])).is_err(),
+            "nothing published yet"
+        );
+        let publish = serde_json::json!({ "jsonrpc": "2.0", "method": PUBLISH_DIAGNOSTICS,
+            "params": { "uri": a_rs, "diagnostics": [published] } });
+        note_message(&host.inner, handle, &publish.to_string());
+        assert!(actions(serde_json::json!([forged])).is_err());
+        assert!(actions(serde_json::json!({ "not": "a list" })).is_err());
+        // Spelled otherwise, the diagnostics would not be looked at, and a reader ignoring case would take them.
+        for params in [
+            serde_json::json!({ "textDocument": { "uri": a_rs }, "range": {}, "Context": { "diagnostics": [forged] } }),
+            serde_json::json!({ "textDocument": { "uri": a_rs }, "range": {}, "context": { "Diagnostics": [forged] } }),
+            serde_json::json!({ "textDocument": { "uri": a_rs }, "range": {}, "context": [forged] }),
+        ] {
+            assert!(request(CODE_ACTION, params.clone()).is_err(), "{params}");
+        }
+        // Never more than were published: copies would make every one a search through them all.
+        assert!(actions(serde_json::json!([published, published])).is_err());
+        let kept = serde_json::json!({ "message": "unused", "range": {}, "data": { "fix": 1 } });
+        assert!(actions(serde_json::json!([kept])).is_ok());
+        let forwarded = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
+            .find(|m| m.contains(CODE_ACTION) && m.contains("unused"))
+            .unwrap();
+        assert!(forwarded.contains(r#""fix":1.0"#), "{forwarded}");
+        // A plain URI only: the server would cut `#x` or `?x` off and read the link, not the file checked.
+        for tail in [
+            "link.rs#x",
+            "link.rs?x",
+            "a.rs%00",
+            "a.rs%0A",
+            "src%2Fa.rs",
+            "./a.rs",
+            "link.rs ",
+            r"x\..\..\..\secret.rs",
+            "a|b.rs",
+        ] {
+            let uri = format!("{}/src/{tail}", uri(&project));
+            assert!(hover(uri.clone()).is_err(), "{uri}");
+        }
+        // A key a reader ignoring case would take for a checked one is refused, wherever it is.
+        let aliased = [
+            serde_json::json!({ "textDocument": { "uri": uri(&project.join("src/a.rs")) },
+                                "TextDocument": { "uri": uri(&dir.join("secret.rs")) } }),
+            serde_json::json!({ "textDocument": { "uri": uri(&project.join("src/a.rs")),
+                                                  "URI": uri(&dir.join("secret.rs")) } }),
+            serde_json::json!({ "label": "x", "Data": { "file": dir.join("secret.rs").display().to_string() } }),
+        ];
+        for params in aliased {
+            assert!(
+                request("textDocument/hover", params.clone()).is_err(),
+                "{params}"
+            );
+        }
+        // A resolved item's `data` only as the server gave it in its latest answer.
+        let resolve = |method: &str, data: serde_json::Value| {
+            request(
+                method,
+                serde_json::json!({ "label": "/", "title": "t", "data": data }),
+            )
+        };
+        let secret = serde_json::json!({ "file": dir.join("secret.rs").display().to_string() });
+        assert!(
+            resolve(COMPLETION_RESOLVE, secret.clone()).is_err(),
+            "data the server did not give"
+        );
+        assert!(
+            resolve(COMPLETION_RESOLVE, serde_json::Value::Null).is_ok(),
+            "no data, nothing to read"
+        );
+        // The server answers request 1 of `method` (sent first) with `result`.
+        let answered = |method: &str, result: serde_json::Value| {
+            request(method, serde_json::json!({})).unwrap();
+            let answer = serde_json::json!({ "jsonrpc": "2.0", "id": ids.get(), "result": result });
+            note_message(&host.inner, handle, &answer.to_string());
+        };
+        let issued = serde_json::json!({ "file": file_of(&project), "offset": 1.0 });
+        answered(
+            COMPLETION,
+            serde_json::json!({ "isIncomplete": false, "items": [{ "label": "a", "data": issued }] }),
+        );
+        assert!(resolve(COMPLETION_RESOLVE, secret.clone()).is_err());
+        assert!(
+            resolve(ACTION_RESOLVE, issued.clone()).is_err(),
+            "a completion's data is no code action's"
+        );
+        // The page keeps `1.0` as `1`; the server gets its own copy back.
+        let kept = serde_json::json!({ "file": file_of(&project), "offset": 1 });
+        assert!(resolve(COMPLETION_RESOLVE, kept).is_ok());
+        let forwarded = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
+            .find(|m| m.contains(COMPLETION_RESOLVE) && m.contains("offset"))
+            .unwrap();
+        assert!(forwarded.contains(r#""offset":1.0"#), "{forwarded}");
+        answered(
+            CODE_ACTION,
+            serde_json::json!([{ "title": "fix", "data": secret }]),
+        );
+        assert!(
+            resolve(ACTION_RESOLVE, secret.clone()).is_ok(),
+            "what the server itself gave, wherever it points"
+        );
+        // An id in flight cannot be used again: else the echo of a resolve the page stuffed with `items` would be
+        // read as the answer to a completion request of the same id, and its `data` become the server's.
+        let stuffed = serde_json::json!({ "jsonrpc": "2.0", "id": 77, "method": COMPLETION_RESOLVE,
+            "params": { "label": "x", "items": [{ "label": "x", "data": secret }] } });
+        host.send(handle, "page-a", &stuffed.to_string()).unwrap();
+        let completion =
+            serde_json::json!({ "jsonrpc": "2.0", "id": 77, "method": COMPLETION, "params": {} });
+        assert!(
+            host.send(handle, "page-a", &completion.to_string())
+                .is_err()
+        );
+        // Once its answer is read, the id is free again.
+        note_message(
+            &host.inner,
+            handle,
+            r#"{"jsonrpc":"2.0","id":77,"result":null}"#,
+        );
+        assert!(host.send(handle, "page-a", &completion.to_string()).is_ok());
+        // Parameters are an object, with no key a reader ignoring case could take for a checked one.
+        assert!(
+            request(
+                "textDocument/hover",
+                serde_json::json!([uri(&dir.join("secret.rs"))])
+            )
+            .is_err()
+        );
+        let non_ascii = serde_json::json!({ "textDocument": { "uri": uri(&project.join("src/a.rs")), "ur\u{130}": "x" } });
+        assert!(request("textDocument/hover", non_ascii).is_err());
+        host.stop(handle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_same_page_shares_a_server_and_another_page_restarts_it() {
         if Command::new("python3").arg("--version").output().is_err() {
             return;
@@ -1423,6 +2031,32 @@ while True:
             file_uri_path("file:///a%+1"),
             None,
             "a sign is no hex digit"
+        );
+        for uri in [
+            "file:///a#x",
+            "file:///a?x",
+            "file:///a%2Fb",
+            "file:///a//b",
+            "file:///a/./b",
+            "file:///a/../b",
+            "file:///a%00",
+            "file:///a/",
+            "file:///a b",
+            r"file:///a\b",
+            "file:///ü",
+            "file:///a/%252e%252e/b",
+        ] {
+            assert_eq!(page_uri_path(uri), None, "{uri}");
+        }
+        assert_eq!(
+            page_uri_path("file:///a%23b%3F/%C3%BC%20x"),
+            Some(PathBuf::from("/a#b?/ü x")),
+            "escaped, they are names"
+        );
+        // A server's URI is read as it writes it: a name with a space or brackets still counts.
+        assert_eq!(
+            file_uri_path("file:///a b/[id].tsx"),
+            Some(PathBuf::from("/a b/[id].tsx"))
         );
         let mut found = Vec::new();
         collect_locations(
@@ -1497,12 +2131,12 @@ while True:
             serde_json::json!({"jsonrpc": "2.0", "id": id, "result": uris}).to_string()
         };
         // An answer to nothing that was asked frees nothing.
-        note_answer(&host.inner, handle, &answer(9));
+        note_message(&host.inner, handle, &answer(9));
         assert!(host.read_foreign(handle, &named, 1024).is_err());
 
         let request = r#"{"jsonrpc":"2.0","id":9,"method":"textDocument/definition","params":{}}"#;
         host.send(handle, "page-a", request).unwrap();
-        note_answer(&host.inner, handle, &answer(9));
+        note_message(&host.inner, handle, &answer(9));
         assert_eq!(
             host.read_foreign(handle, &named, 1024).unwrap().content,
             "pub fn std() {}\n"
@@ -1561,7 +2195,7 @@ while True:
             host.send(handle, "page-a", &request.to_string()).unwrap();
             let uri = format!("file://{}", file.display());
             let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": [{"uri": uri}]});
-            note_answer(&host.inner, handle, &answer.to_string());
+            note_message(&host.inner, handle, &answer.to_string());
             let readable = host.read_foreign(handle, &file, 1024).is_ok();
             assert_eq!(readable, *method != "textDocument/hover", "{method}");
         }
@@ -1696,9 +2330,12 @@ while True:
         else {
             panic!()
         };
+        // Every command a fresh id: the stand-in answers none, so an id stays in flight.
+        let ids = std::cell::Cell::new(100_u64);
         let execute = |params: serde_json::Value| {
+            ids.set(ids.get() + 1);
             let message = serde_json::json!({
-                "jsonrpc": "2.0", "id": 100, "method": "workspace/executeCommand", "params": params,
+                "jsonrpc": "2.0", "id": ids.get(), "method": "workspace/executeCommand", "params": params,
             });
             host.send(handle, "page-a", &message.to_string())
         };
@@ -1708,7 +2345,7 @@ while True:
                 serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}});
             host.send(handle, "page-a", &request.to_string()).unwrap();
             let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
-            note_answer(&host.inner, handle, &answer.to_string());
+            note_message(&host.inner, handle, &answer.to_string());
         };
 
         assert!(execute(serde_json::json!({"command": "fix", "arguments": [1]})).is_err());
@@ -1761,7 +2398,7 @@ while True:
         }
         let reply = |id: u64, command: &str| {
             let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": [{"title": "t", "command": command}]});
-            note_answer(&host.inner, handle, &answer.to_string());
+            note_message(&host.inner, handle, &answer.to_string());
         };
         reply(7, "fresh");
         reply(6, "stale");
