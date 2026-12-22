@@ -21,6 +21,9 @@ pub(crate) fn sandboxed() -> bool {
 /// tells of the user or the computer is named: other processes with their arguments and environment, in which keys
 /// often stand, the computer's serial number, its NVRAM and its addresses. Cloning and linking files is refused without
 /// a line of its own; it stands here so that this is no accident. An operation the system does not know fails the lock.
+///
+/// Another process's environment stays readable while either `process-info` or `sysctl-read` allows it: neither may be
+/// allowed here again.
 const PROFILE: &CStr = c"(version 1)
 (deny default)
 (deny process-info* process-info-codesignature process-codesigning*)
