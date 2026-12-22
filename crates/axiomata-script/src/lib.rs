@@ -9,11 +9,16 @@
 //!   `tools.<name>(args)`.
 //! * **The host answers every call** ([`Request`]): this crate calls no tool of its own. Whatever guards a host has —
 //!   its switches, its gate, asking its owner — a call from a script passes them as a direct call would.
-//! * **No regular expressions**: the bundled quickjs-ng has an open advisory, GHSA-rxpx-wj25-jhqq (2026-07):
-//!   compiling a regex after an out-of-memory writes past its buffer — in the host's process, from a script a prompt
-//!   can steer. Neither `RegExp` nor regex literals exist until a fixed engine ships; scripts use the string methods.
+//! * **No regular expressions**: neither `RegExp` nor regex literals; scripts use the string methods. Compiling one
+//!   could write past its buffer after an out-of-memory (GHSA-rxpx-wj25-jhqq, 2026-07) — in the host's process, from a
+//!   script a prompt can steer. The bundled engine has the fix, but the compiler and the matcher stay out as one more
+//!   part of the engine such a script could attack.
+//! * **The engine is no wall**: its memory errors (RUSTSEC-2026-0709, 2026-12) are the host's. Keep `rquickjs` at the
+//!   newest release. Nor does the deadline end every script: the engine goes on after an interrupt in places, and one
+//!   written for it can hold the host's thread, still (security audit 2026-12-22: a job that keeps making promises whose
+//!   executors loop, in a release build). Only a patched engine or a process of its own closes that.
 //! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes
-//!   (a busy loop, a pending call or a wait included), or when it waits for nothing — a promise no call and no wait
+//!   (a busy loop, a pending call or a wait included; the exception is below), or when it waits for nothing — a promise no call and no wait
 //!   will ever settle.
 //!
 //! [`run`] needs a tokio runtime with its timer, on a thread with at least 1 MiB of stack. The host answers its
@@ -27,6 +32,7 @@ mod catalog;
 mod typescript;
 
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,7 +40,8 @@ use std::time::{Duration, Instant};
 use rquickjs::context::intrinsic;
 use rquickjs::prelude::Async;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Function, Promise, Value as JsValue,
+    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, JobError, Promise,
+    Value as JsValue, qjs,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -54,6 +61,8 @@ const TICK: Duration = Duration::from_millis(50);
 const QUIET_TICKS: u32 = 2;
 /// The stack `QuickJS` may use: a thread running [`run`] needs this and its own frames, so at least 1 MiB.
 const JS_STACK_BYTES: usize = 256 * 1024;
+/// The memory a script's limit grows by with each interrupt.
+const INTERRUPT_BYTES: usize = 64 * 1024;
 /// The line that stands for output dropped once the buffer is full.
 const DROPPED: &str = "[… more output dropped: the script printed too much]";
 
@@ -414,6 +423,10 @@ const PRELUDE: &str = r#"
     }
   };
   globalThis.__str = str;
+  // Setting the first leaks its old value, and the engine aborts the host's process over a leak when the script ends; a
+  // function in either is called where the interrupt gets lost (security audit 2026-12-22).
+  for (const [name, value] of [["stackTraceLimit", 10], ["prepareStackTrace", undefined]])
+    Object.defineProperty(Error, name, { value, writable: false, configurable: false });
   // Builtins that walk an array's length natively never meet the interrupt: a long one would hold the host's thread
   // past every deadline (security audit 2026-11-18). No real array of a script comes near this length.
   const MAX_LENGTH = 5000000;
@@ -528,10 +541,6 @@ pub async fn run(
     runtime.set_memory_limit(limits.memory_bytes).await;
     // A deep recursion ends as a RangeError inside the script, never as an overflow of the host thread's stack.
     runtime.set_max_stack_size(JS_STACK_BYTES).await;
-    let busy = interrupt.clone();
-    runtime
-        .set_interrupt_handler(Some(Box::new(move || busy.over())))
-        .await;
     let context = match AsyncContext::custom::<Intrinsics>(&runtime).await {
         Ok(context) => context,
         Err(err) => {
@@ -541,6 +550,22 @@ pub async fn run(
             );
         }
     };
+    let busy = interrupt.clone();
+    let mut engine = context
+        .with(|ctx| Engine::of(&ctx, limits.memory_bytes))
+        .await;
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let noted = Arc::clone(&interrupted);
+    runtime
+        .set_interrupt_handler(Some(Box::new(move || {
+            let over = busy.over();
+            if over {
+                noted.store(true, Ordering::SeqCst);
+                engine.end();
+            }
+            over
+        })))
+        .await;
     let output: Arc<Mutex<Output>> = Arc::default();
     let stores = Arc::new(Stores {
         kept: Arc::clone(&kept),
@@ -556,7 +581,15 @@ pub async fn run(
         activity: Arc::clone(&activity),
         limits,
     };
-    let evaluation = context.async_with(async move |ctx| evaluate(ctx, source, host).await);
+    let evaluation = async {
+        match context
+            .async_with(async move |ctx| evaluate(ctx, source, host).await)
+            .await
+        {
+            Ok(result) => result,
+            Err(job) => Err(reason(&context, &job).await),
+        }
+    };
     // Biased: a script that can finish finishes before the watch looks again.
     let result = tokio::select! {
         biased;
@@ -574,13 +607,19 @@ pub async fn run(
         }
         text.push_str(line);
     };
+    // An interrupted script did not finish, even if it swallowed the interrupt and returned.
+    let result = match result {
+        _ if interrupted.load(Ordering::SeqCst) => Err(Ending::Interrupted),
+        Ok(Err(_)) if interrupt.over() => Err(Ending::Interrupted),
+        result => result,
+    };
     let ending = match result {
         Ok(Ok(Some(returned))) => {
             add(&returned);
             Ending::Returned
         }
         Ok(Ok(None)) => Ending::Returned,
-        Ok(Err(_)) | Err(Ending::Interrupted) if interrupt.over() => {
+        Err(Ending::Interrupted) => {
             add(if interrupt.stopped() {
                 "Script stopped."
             } else {
@@ -665,6 +704,86 @@ async fn watch(interrupt: &Interrupt, activity: &Activity) -> Ending {
     }
 }
 
+/// The engine a script runs in, for its interrupt handler: what ends a script the interrupt alone does not. Thrown
+/// inside a `Promise`'s executor or a `then`, the engine turns the interrupt into a rejected promise and goes on, so a
+/// script that keeps calling such functions would hold the host's thread forever.
+struct Engine {
+    context: NonNull<qjs::JSContext>,
+    memory_bytes: usize,
+    /// Whether the job that ends the script is queued.
+    ending: bool,
+}
+
+// SAFETY: the pointer is used only in the runtime's own interrupt handler, which the engine calls on the thread that
+// runs it, under the runtime's lock.
+unsafe impl Send for Engine {}
+
+impl Engine {
+    fn of(ctx: &Ctx<'_>, memory_bytes: usize) -> Self {
+        Self {
+            context: ctx.as_raw(),
+            memory_bytes,
+            ending: false,
+        }
+    }
+
+    /// Ends the script as far as the engine lets a host do it, by two means. Its stack is taken, so that a function
+    /// called from another fails instead of running until the next interrupt. And a job that fails is queued: the jobs
+    /// stop there, however many the script queues after it.
+    fn end(&mut self) {
+        // SAFETY: called from the interrupt handler of this context's runtime, so both are alive and this thread has
+        // the lock. The limits are numbers the engine sets; a stack of 0 would mean none, hence one byte. The job takes
+        // no arguments, and the engine frees it with the runtime should it never run.
+        unsafe {
+            let context = self.context.as_ptr();
+            let runtime = qjs::JS_GetRuntime(context);
+            qjs::JS_SetMaxStackSize(runtime, 1);
+            // Room for the interrupt's error, each time: without it the engine throws `null`, which a script can catch.
+            self.memory_bytes = self.memory_bytes.saturating_add(INTERRUPT_BYTES);
+            qjs::JS_SetMemoryLimit(runtime, self.memory_bytes as _);
+            if !self.ending {
+                self.ending =
+                    qjs::JS_EnqueueJob(context, Some(ending_job), 0, std::ptr::null_mut()) == 0;
+            }
+        }
+    }
+}
+
+/// The job that ends an interrupted script: it fails, and a failed job ends the evaluation.
+unsafe extern "C" fn ending_job(
+    context: *mut qjs::JSContext,
+    _: std::ffi::c_int,
+    _: *mut qjs::JSValue,
+) -> qjs::JSValue {
+    // SAFETY: the engine calls a job with its live context; the text is a constant without a placeholder.
+    unsafe { qjs::JS_ThrowInternalError(context, c"interrupted".as_ptr()) }
+}
+
+/// What a failed job threw. After its first `await` a script runs in jobs, and what it throws there rejects its promise
+/// like anywhere; a job fails only by what no script can catch — the interrupt, at its deadline or a stop — or where
+/// nobody could: in a callback of `queueMicrotask` or of a `FinalizationRegistry`. Either ends the script, and it did
+/// not return: what it stored is dropped.
+async fn reason(context: &AsyncContext, job: &JobError) -> String {
+    context
+        .with(|ctx| match job.into_value(&ctx) {
+            Ok(thrown) => said(CaughtError::from_error(&ctx, ctx.throw(thrown))),
+            Err(_) => job.to_string(),
+        })
+        .await
+}
+
+/// An error as the model reads it. A thrown value that is no `Error` is named only if it is a string: `rquickjs` would
+/// print its address in the host's memory.
+fn said(error: CaughtError<'_>) -> String {
+    match error {
+        CaughtError::Value(value) => value
+            .as_string()
+            .and_then(|text| text.to_string_lossy().ok())
+            .unwrap_or_else(|| "it threw a value that is no Error".into()),
+        error => error.to_string(),
+    }
+}
+
 /// What the script's globals reach on the Rust side.
 struct Host {
     interrupt: Interrupt,
@@ -683,23 +802,13 @@ async fn evaluate<'js>(
     host: Host,
 ) -> Result<Option<String>, String> {
     install(&ctx, host).map_err(|err| format!("the script runtime could not start: {err}"))?;
-    let promise: Promise = ctx
-        .eval(source)
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
-    let value: JsValue = promise
-        .into_future()
-        .await
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
+    let promise: Promise = ctx.eval(source).catch(&ctx).map_err(said)?;
+    let value: JsValue = promise.into_future().await.catch(&ctx).map_err(said)?;
     if value.is_undefined() {
         return Ok(None);
     }
     let shown: Function = ctx.globals().get("__str").map_err(|err| err.to_string())?;
-    let text: String = shown
-        .call((value,))
-        .catch(&ctx)
-        .map_err(|err| err.to_string())?;
+    let text: String = shown.call((value,)).catch(&ctx).map_err(said)?;
     Ok(Some(text))
 }
 
