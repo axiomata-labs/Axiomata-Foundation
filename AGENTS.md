@@ -22,7 +22,8 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` (GHSA-rxpx-wj25-jhqq:
   fixed in the engine rquickjs 0.15 bundles, still left out to keep the engine's attack surface small — the owner's
   decision to bring back); limits on memory, calls, output and `wait`; ends on stop, deadline, or a script waiting for
-  nothing — though one written for it can still outlast its deadline (the crate's docs say how). Lirvel first; Glut's `codemode.rs` moves onto it after its launch.
+  nothing — though one written for it can still outlast its deadline (the crate's docs say how). Lirvel first; Glut's
+  `codemode.rs` moves onto it after its launch.
 - `crates/axiomata-plugin` — plugins (`docs/plans/plugins.md`): WebAssembly components with a WIT interface
   (`wit/plugin.wit`, `axiomata:plugin`; each app adds its world), fetched from a GitHub release, an HTTPS address or a
   folder, checked (manifest, SHA-256, imports against the rights asked for, exports), translated once into machine

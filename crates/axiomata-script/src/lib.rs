@@ -15,11 +15,11 @@
 //!   part of the engine such a script could attack.
 //! * **The engine is no wall**: its memory errors (RUSTSEC-2026-0709, 2026-12) are the host's. Keep `rquickjs` at the
 //!   newest release. Nor does the deadline end every script: the engine goes on after an interrupt in places, and one
-//!   written for it can hold the host's thread, still (security audit 2026-12-22: a job that keeps making promises whose
+//!   written for it can still hold the host's thread (security audit 2026-12-22: a job that keeps making promises whose
 //!   executors loop, in a release build). Only a patched engine or a process of its own closes that.
 //! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes
-//!   (a busy loop, a pending call or a wait included; the exception is below), or when it waits for nothing — a promise no call and no wait
-//!   will ever settle.
+//!   (a busy loop, a pending call or a wait included; the exception is above), or when it waits for nothing — a promise
+//!   no call and no wait will ever settle.
 //!
 //! [`run`] needs a tokio runtime with its timer, on a thread with at least 1 MiB of stack. The host answers its
 //! [`Request`]s off the task that runs it (another task or thread): a tool that blocks it would hold the watch, and
