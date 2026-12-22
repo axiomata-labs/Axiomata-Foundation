@@ -60,8 +60,15 @@
 //! (4096, or 256 whose answers are read here) while the oldest has waited five
 //! minutes has stopped answering, or drops answers: it is stopped, and the page
 //! hears it exited once its output ends (the editor's clients then start a
-//! fresh one). Stopping a server never waits for it, so one that no longer
-//! reads its input holds up nothing but the writes to it, until it is killed.
+//! fresh one).
+//!
+//! No call waits for a server to read. A message is checked and queued in one
+//! step, so messages go out in the order they were sent, and a thread per server
+//! writes them. A server that reads nothing fills only its own queue: the next
+//! message that would take it past 128 MiB, or finds one not taken within five
+//! minutes, stops it like one that stopped answering — a message left out
+//! instead would leave it with another text than the editor's. A failed write
+//! ends the server too.
 //!
 //! What passes as the page wrote it, only written anew: the rest of every
 //! request — positions, the text of its documents, the rest of a resolved item —
@@ -113,7 +120,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -133,7 +141,7 @@ pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const JANITOR_EVERY: Duration = Duration::from_secs(30);
 /// How long a server gets to exit after `shutdown`/`exit` before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-/// How long a dropped host waits past [`EXIT_GRACE`] for its killed servers to be reaped.
+/// How long [`LspHost::shutdown`] waits past [`EXIT_GRACE`] for its killed servers to be reaped.
 const REAP_GRACE: Duration = Duration::from_secs(1);
 /// Sent to the page when a server's output ends, so the client can tell the
 /// user and forget the server. `$/` is the protocol's prefix for
@@ -254,6 +262,11 @@ const MAX_IN_FLIGHT: usize = 4096;
 /// How long the oldest of a full set of waiting requests may wait before its server counts as hung and is stopped:
 /// an id is freed only by its answer, so a server that stopped answering would otherwise refuse every request.
 const HUNG_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Most bytes waiting to be written to one server, unless a single message is all there is. Two of the largest a page
+/// sends (written anew, one can come out longer): a server that reads at all is nowhere near it.
+const MAX_QUEUED_BYTES: usize = 2 * framing::MAX_MESSAGE_BYTES;
+/// Why a message is refused whose server was stopped over it.
+const HUNG: &str = "a language server that stopped reading or answering: it was stopped";
 /// The keys a code-action request's `params` may have.
 const CODE_ACTION_KEYS: &[&str] = &[
     "textDocument",
@@ -320,8 +333,10 @@ struct Server {
     /// The root it serves: every document the page names must be one of its files.
     root: Arc<Root>,
     child: Child,
-    /// Shared so a write does not hold the host's lock (a full pipe would stall every command).
-    stdin: Arc<Mutex<ChildStdin>>,
+    /// What goes to its stdin, written in order by a thread of its own ([`write_queue`]): queueing never waits.
+    queue: Sender<Vec<u8>>,
+    /// How far that thread is behind.
+    backlog: Arc<Mutex<Backlog>>,
     open: usize,
     idle_since: Option<Instant>,
     /// Ids ([`id_key`]) of requests in flight whose answers are read here, and what each asked.
@@ -426,11 +441,18 @@ struct Inner {
     servers: HashMap<u64, Server>,
     /// When each (root, server) was last started, for [`RESTART_MIN`].
     last_start: HashMap<(String, &'static str), Instant>,
+    /// The threads waiting for ended servers to exit ([`reap`]): a shutdown waits for them too.
+    reapers: Vec<thread::JoinHandle<()>>,
+    /// Shut down ([`LspHost::shutdown`]): no server starts any more.
+    closed: bool,
 }
 
 /// Runs the editor's language servers.
 pub struct LspHost {
     inner: Arc<Mutex<Inner>>,
+    /// Held through a whole start, so that starts follow each other while `inner` stays free for every other call:
+    /// a start asks a toolchain where it lives, which can take seconds. Taken before `inner`, never after.
+    starting: Mutex<()>,
     overrides_file: PathBuf,
     search: Vec<PathBuf>,
     idle_limit: Duration,
@@ -461,6 +483,7 @@ impl LspHost {
             .expect("spawning the language-server janitor");
         Self {
             inner,
+            starting: Mutex::new(()),
             overrides_file,
             search,
             idle_limit,
@@ -474,8 +497,8 @@ impl LspHost {
     /// # Errors
     ///
     /// [`FilesError::Refused`] if the override file cannot be read or parsed, another page restarts the server
-    /// within [`RESTART_MIN`] of its last start, or [`MAX_SERVERS`] already run; [`FilesError::Io`] when the
-    /// program or the thread reading its output cannot be started.
+    /// within [`RESTART_MIN`] of its last start, [`MAX_SERVERS`] already run, or the host was shut down
+    /// ([`LspHost::shutdown`]); [`FilesError::Io`] when the program or a thread that serves it cannot be started.
     ///
     /// # Panics
     ///
@@ -516,7 +539,14 @@ impl LspHost {
             }
         };
         let key = (root_id.to_string(), server);
+        let _starting = self
+            .starting
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let mut inner = lock(&self.inner);
+        if inner.closed {
+            return Err(shut_down(root));
+        }
         if let Some((handle, running)) = inner
             .servers
             .iter()
@@ -553,14 +583,18 @@ impl LspHost {
             .map(|(id, _)| *id)
             .collect();
         for id in running {
-            if let Some(old) = inner.servers.remove(&id) {
-                stop(old);
-            }
+            inner.end(id, End::Asked);
         }
+        // Asking and starting programs takes a while: not under the lock every message needs.
+        drop(inner);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let toolchain = servers::toolchain_roots(server, &program, &self.search, home.as_deref());
         let mut command = Command::new(&program);
         crate::toolenv::apply(&mut command, &self.search);
+        // The question can outlast a shutdown's wait: nothing starts after it then.
+        if lock(&self.inner).closed {
+            return Err(shut_down(root));
+        }
         let mut child = command
             .args(&args)
             .current_dir(root.path())
@@ -576,8 +610,38 @@ impl LspHost {
             })?;
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            drop(inner);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(shut_down(root));
+        }
         inner.next += 1;
         let handle = inner.next;
+        // Both threads start before the server is known, under the lock they need to look it up: without either, it
+        // must not stay behind as one that runs.
+        let (queue, queued) = mpsc::channel();
+        let backlog = Arc::new(Mutex::new(Backlog::default()));
+        let (weak, behind) = (Arc::downgrade(&self.inner), Arc::clone(&backlog));
+        let threads = thread::Builder::new()
+            .name(format!("lsp-{server}-in"))
+            .spawn(move || write_queue(stdin, &queued, &behind, &weak, handle))
+            .and_then(|_| {
+                let weak = Arc::downgrade(&self.inner);
+                thread::Builder::new()
+                    .name(format!("lsp-{server}"))
+                    .spawn(move || pump(BufReader::new(stdout), sink, weak, handle))
+            });
+        if let Err(source) = threads {
+            drop(inner);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(FilesError::Io {
+                path: program,
+                source,
+            });
+        }
         inner.last_start.insert(key.clone(), Instant::now());
         inner.servers.insert(
             handle,
@@ -586,7 +650,8 @@ impl LspHost {
                 page: page.to_string(),
                 root: Arc::new(root.clone()),
                 child,
-                stdin: Arc::new(Mutex::new(stdin)),
+                queue,
+                backlog,
                 open: 0,
                 idle_since: Some(Instant::now()),
                 watched: HashMap::new(),
@@ -602,15 +667,6 @@ impl LspHost {
                 toolchain,
             },
         );
-        drop(inner);
-        let weak = Arc::downgrade(&self.inner);
-        thread::Builder::new()
-            .name(format!("lsp-{server}"))
-            .spawn(move || pump(BufReader::new(stdout), sink, weak, handle))
-            .map_err(|source| FilesError::Io {
-                path: program.clone(),
-                source,
-            })?;
         Ok(Started::Running {
             handle,
             server: server.to_string(),
@@ -618,7 +674,9 @@ impl LspHost {
         })
     }
 
-    /// Sends one JSON message from `page` to a running server it started.
+    /// Sends one JSON message from `page` to a running server it started: checked and queued before this returns, in
+    /// the order of the calls, and written by the server's own thread. A write that fails ends the server, which the
+    /// page hears ([`EXITED_NOTIFICATION`]).
     ///
     /// # Errors
     ///
@@ -629,8 +687,8 @@ impl LspHost {
     /// folder, a document outside the root, a key that differs from a checked one in case alone, a resolve with
     /// `data` the server did not give, a code action with diagnostics it did not publish, an id the editor does not
     /// send or one still waiting for its answer (see the module docs), or a request while too many answers are
-    /// pending — a server whose oldest waiting request has waited too long is then stopped; [`FilesError::Io`] when
-    /// writing fails.
+    /// pending. A server whose oldest waiting request has waited too long by then, or that no longer reads what it is
+    /// sent, is stopped, and the message refused.
     pub fn send(&self, handle: u64, page: &str, message: &str) -> Result<(), FilesError> {
         if message.len() > framing::MAX_MESSAGE_BYTES {
             return Err(refused(handle, "a message larger than the limit"));
@@ -763,13 +821,20 @@ impl LspHost {
         }
         let watched = matches!(method, Some(m) if LOCATION_METHODS.contains(&m))
             || matches!(method, Some(CODE_ACTION | COMPLETION));
-        let stdin = {
+        // The message as checked, not as the page wrote it: of two equal keys the server could read the first.
+        // Written out before the lock, as it can be large.
+        let framed = framing::encode(&value.to_string());
+        {
             let mut inner = lock(&self.inner);
             let server = inner
                 .servers
                 .get_mut(&handle)
                 .filter(|s| s.page == page)
                 .ok_or_else(|| refused(handle, NO_SERVER))?;
+            if backlog(&server.backlog).is_stuck(framed.len()) {
+                inner.end(handle, End::Killed);
+                return Err(refused(handle, HUNG));
+            }
             // Each request is answered once, and only as what it was checked against: a second answer, even one sent
             // at the same time, finds it gone — or asking something else, had the server reused the id meanwhile.
             if let Some(key) = &answering {
@@ -799,15 +864,9 @@ impl LspHost {
                     None
                 };
                 if let Some(waiting) = waiting {
-                    if waiting >= HUNG_AFTER
-                        && let Some(hung) = inner.servers.remove(&handle)
-                    {
-                        drop(inner);
-                        kill(hung);
-                        return Err(refused(
-                            handle,
-                            "a language server that stopped answering: it was stopped",
-                        ));
+                    if waiting >= HUNG_AFTER {
+                        inner.end(handle, End::Killed);
+                        return Err(refused(handle, HUNG));
                     }
                     return Err(refused(handle, "too many requests waiting for an answer"));
                 }
@@ -834,18 +893,15 @@ impl LspHost {
                 }
                 server.in_flight.insert(key, Instant::now());
             }
-            Arc::clone(&server.stdin)
-        };
-        // The message as checked, not as the page wrote it: of two equal keys the server could read the first.
-        let checked = value.to_string();
-        let mut stdin = stdin.lock().unwrap_or_else(|poison| poison.into_inner());
-        stdin
-            .write_all(&framing::encode(&checked))
-            .and_then(|()| stdin.flush())
-            .map_err(|source| FilesError::Io {
-                path: PathBuf::from(format!("language server {handle}")),
-                source,
-            })
+            // Queued under the lock that checked it: in the order of the calls, whichever thread they come from.
+            backlog(&server.backlog).bytes += framed.len();
+            if server.queue.send(framed).is_err() {
+                // Its writer gave up on a failed write, and is about to end it.
+                inner.end(handle, End::Killed);
+                return Err(refused(handle, HUNG));
+            }
+        }
+        Ok(())
     }
 
     /// A document was opened on `page`'s server: it is in use.
@@ -964,11 +1020,33 @@ impl LspHost {
         })
     }
 
-    /// Stops a server now.
+    /// Stops a server now, without waiting for it.
     pub fn stop(&self, handle: u64) {
-        let removed = lock(&self.inner).servers.remove(&handle);
-        if let Some(server) = removed {
-            stop(server);
+        lock(&self.inner).end(handle, End::Asked);
+    }
+
+    /// Stops every server and starts none again, for an app about to end: it must not leave one running. Waits until
+    /// each has exited or was killed, those stopped before and one just started included — about two seconds for one
+    /// that does not exit when asked, as they stop side by side, and no more than three in all: a server that outlasts
+    /// even a kill is left to the system, and a start still asking a toolchain where it lives ends without a server.
+    pub fn shutdown(&self) {
+        let deadline = Instant::now() + EXIT_GRACE + REAP_GRACE;
+        {
+            let mut inner = lock(&self.inner);
+            inner.closed = true;
+            let handles: Vec<u64> = inner.servers.keys().copied().collect();
+            for handle in handles {
+                inner.end(handle, End::Asked);
+            }
+        }
+        // Not joined: a process stuck in the kernel would hold up the app's end.
+        while Instant::now() < deadline {
+            // A start under way has a process of its own to end, unless it sees the host closed first.
+            let starting = matches!(self.starting.try_lock(), Err(TryLockError::WouldBlock));
+            if !starting && lock(&self.inner).reapers.iter().all(|r| r.is_finished()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -984,16 +1062,9 @@ impl LspHost {
 }
 
 impl Drop for LspHost {
-    /// Stops every server and waits until each has exited or was killed — about the grace a stop gives (two
-    /// seconds), as they stop side by side: an app that ends right after its host must not leave one running. A
-    /// server stuck in the kernel, which not even a kill ends at once, is waited for no longer than that.
+    /// [`LspHost::shutdown`].
     fn drop(&mut self) {
-        let servers: Vec<Server> = lock(&self.inner).servers.drain().map(|(_, s)| s).collect();
-        let reapers: Vec<_> = servers.into_iter().filter_map(stop).collect();
-        let deadline = Instant::now() + EXIT_GRACE + REAP_GRACE;
-        while reapers.iter().any(|reaper| !reaper.is_finished()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
+        self.shutdown();
     }
 }
 
@@ -1031,6 +1102,14 @@ fn only_keys(object: &serde_json::Map<String, serde_json::Value>, keys: &[&str])
     object.keys().all(|key| keys.contains(&key.as_str()))
 }
 
+/// Why nothing starts in `root` any more ([`LspHost::shutdown`]).
+fn shut_down(root: &Root) -> FilesError {
+    FilesError::Refused {
+        path: root.path().to_path_buf(),
+        reason: "the language servers were shut down".into(),
+    }
+}
+
 fn refused(handle: u64, reason: &str) -> FilesError {
     FilesError::Refused {
         path: PathBuf::from(format!("language server {handle}")),
@@ -1038,8 +1117,9 @@ fn refused(handle: u64, reason: &str) -> FilesError {
     }
 }
 
-/// Reads the server's messages into `sink` until its output ends, then tells
-/// the page and forgets the server (if it is still the same one).
+/// Reads the server's messages into `sink` until its output ends, then
+/// forgets the server and tells the page — in this order, so that a page
+/// starting it anew at once is not given the one that ended.
 fn pump(
     mut stdout: BufReader<std::process::ChildStdout>,
     sink: Sink,
@@ -1052,12 +1132,58 @@ fn pump(
         }
         sink(message);
     }
-    sink(EXITED_NOTIFICATION.to_string());
     if let Some(inner) = inner.upgrade() {
-        let gone = lock(&inner).servers.remove(&handle);
-        if let Some(mut server) = gone {
-            let _ = server.child.kill();
-            let _ = server.child.wait();
+        lock(&inner).end(handle, End::Killed);
+    }
+    sink(EXITED_NOTIFICATION.to_string());
+}
+
+/// How far the thread writing to a server is behind ([`write_queue`]).
+#[derive(Debug, Default)]
+struct Backlog {
+    /// Bytes queued and not yet written, the message being written included.
+    bytes: usize,
+    /// Since when the message being written waits for the server to read it.
+    writing_since: Option<Instant>,
+}
+
+impl Backlog {
+    /// Whether the server no longer reads, as far as `more` bytes to be queued can tell: it has not taken one message
+    /// within [`HUNG_AFTER`], or they would exceed [`MAX_QUEUED_BYTES`]. With nothing queued, any message fits.
+    fn is_stuck(&self, more: usize) -> bool {
+        self.writing_since
+            .is_some_and(|since| since.elapsed() >= HUNG_AFTER)
+            || (self.bytes > 0 && self.bytes.saturating_add(more) > MAX_QUEUED_BYTES)
+    }
+}
+
+/// Locked for a moment only, and last: whoever holds it takes no other lock.
+fn backlog(backlog: &Mutex<Backlog>) -> MutexGuard<'_, Backlog> {
+    backlog.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Writes what is `queued` for a server to its `stdin`, until the server is forgotten and the queue is empty — which
+/// closes the pipe — or a write fails: it can be told nothing more then, and is ended.
+fn write_queue(
+    mut stdin: ChildStdin,
+    queued: &Receiver<Vec<u8>>,
+    behind: &Mutex<Backlog>,
+    inner: &Weak<Mutex<Inner>>,
+    handle: u64,
+) {
+    for framed in queued {
+        backlog(behind).writing_since = Some(Instant::now());
+        let written = stdin.write_all(&framed).and_then(|()| stdin.flush());
+        {
+            let mut behind = backlog(behind);
+            behind.writing_since = None;
+            behind.bytes = behind.bytes.saturating_sub(framed.len());
+        }
+        if written.is_err() {
+            if let Some(inner) = inner.upgrade() {
+                lock(&inner).end(handle, End::Killed);
+            }
+            return;
         }
     }
 }
@@ -1496,66 +1622,76 @@ fn longest_wait<'a>(since: impl Iterator<Item = &'a Instant>) -> Duration {
     since.map(Instant::elapsed).max().unwrap_or_default()
 }
 
-/// Ends a server that stopped answering: it is not asked to shut down, as it may no longer read what it is sent (and
-/// a write to a full pipe would wait for ever). Its output then ends, and the page hears it exited.
-fn kill(server: Server) {
-    let mut child = server.child;
-    drop(server.stdin);
-    let _ = child.kill();
-    // Killed, it is reaped at once; never called under the host's lock.
-    let _ = child.wait();
+/// How a server is ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Asked to shut down and exit, after what is queued for it, and killed if it has not within [`EXIT_GRACE`].
+    Asked,
+    /// Killed at once: it exited already, or no longer reads or answers.
+    Killed,
 }
 
-/// Asks a server to shut down and exit, and kills it if it does not.
-///
-/// Nothing here waits for the server: it is called under the host's lock, and a server that reads nothing more
-/// would hold a write to it for ever (as it holds any `send` writing to it then). The request is written aside, and
-/// the kill at the end of the grace frees that write, and any other, with a broken pipe. The price: a server that is
-/// only slow to read, while a `send` waits on it, is killed without having been asked to shut down.
-///
-/// Returns the thread that reaps the server, to wait on (`None` when it was reaped here already).
-fn stop(server: Server) -> Option<thread::JoinHandle<()>> {
-    let stdin = server.stdin;
-    // Without a thread to spare, the request is dropped unsent: the pipe closes, an end of input to the server.
-    let _ = thread::Builder::new().spawn(move || {
-        let mut stdin = stdin.lock().unwrap_or_else(|poison| poison.into_inner());
-        for message in [
-            r#"{"jsonrpc":"2.0","id":"axiomata-shutdown","method":"shutdown"}"#,
-            r#"{"jsonrpc":"2.0","method":"exit"}"#,
-        ] {
-            let _ = stdin.write_all(&framing::encode(message));
-        }
-        let _ = stdin.flush();
-        // The last clone closes the pipe here; a write in flight still holds one.
-    });
-    // The child goes to its reaper once that runs: without a thread to spare, it is killed at once.
-    let (give, take) = std::sync::mpsc::channel::<Child>();
-    let reaper = thread::Builder::new().spawn(move || {
-        let Ok(mut child) = take.recv() else {
+impl Inner {
+    /// Forgets a server and ends it. Its output then ends, and the page hears it exited.
+    ///
+    /// Waits for nothing, as the host's lock is held: the request to exit is queued like any message, and a thread
+    /// waits for the process. The kill frees that server's writer from a write nobody reads.
+    fn end(&mut self, handle: u64, how: End) {
+        let Some(server) = self.servers.remove(&handle) else {
             return;
         };
-        let deadline = Instant::now() + EXIT_GRACE;
-        while Instant::now() < deadline {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
+        let grace = match how {
+            End::Asked => {
+                for message in [
+                    r#"{"jsonrpc":"2.0","id":"axiomata-shutdown","method":"shutdown"}"#,
+                    r#"{"jsonrpc":"2.0","method":"exit"}"#,
+                ] {
+                    let _ = server.queue.send(framing::encode(message));
+                }
+                EXIT_GRACE
             }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    });
-    let (reaper, child) = match reaper {
-        Ok(reaper) => match give.send(server.child) {
-            Ok(()) => (Some(reaper), None),
-            Err(unsent) => (None, Some(unsent.0)),
-        },
-        Err(_) => (None, Some(server.child)),
-    };
-    if let Some(mut child) = child {
-        let _ = child.kill();
-        let _ = child.wait();
+            End::Killed => Duration::ZERO,
+        };
+        self.reapers.retain(|reaper| !reaper.is_finished());
+        self.reapers.extend(reap(server.child, grace));
+        // The queue is dropped here: its writer writes what is left and closes the pipe.
     }
-    reaper
+}
+
+/// Waits aside until `child` has exited, and kills it once `grace` is over. `None` without a thread to spare: it is
+/// killed at once then, and stays a zombie until the app ends, as waiting here could hold up every server.
+fn reap(mut child: Child, grace: Duration) -> Option<thread::JoinHandle<()>> {
+    if grace.is_zero() {
+        let _ = child.kill();
+    }
+    // The child goes to the thread once that runs: a thread that cannot start would drop it, still running.
+    let (give, take) = mpsc::channel::<Child>();
+    let reaper = thread::Builder::new()
+        .name("lsp-reaper".into())
+        .spawn(move || {
+            let Ok(mut child) = take.recv() else {
+                return;
+            };
+            let deadline = Instant::now() + grace;
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    let unsent = match reaper {
+        Ok(reaper) => match give.send(child) {
+            Ok(()) => return Some(reaper),
+            Err(unsent) => unsent.0,
+        },
+        Err(_) => child,
+    };
+    let mut child = unsent;
+    let _ = child.kill();
+    None
 }
 
 /// Stops servers that sat without an open document for `idle_limit`.
@@ -1565,23 +1701,18 @@ fn janitor(inner: Weak<Mutex<Inner>>, idle_limit: Duration, every: Duration) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let idle: Vec<Server> = {
-            let mut guard = lock(&inner);
-            let ids: Vec<u64> = guard
-                .servers
-                .iter()
-                .filter(|(_, s)| {
-                    s.idle_since
-                        .is_some_and(|since| since.elapsed() >= idle_limit)
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| guard.servers.remove(&id))
-                .collect()
-        };
-        for server in idle {
-            stop(server);
+        let mut guard = lock(&inner);
+        let idle: Vec<u64> = guard
+            .servers
+            .iter()
+            .filter(|(_, s)| {
+                s.idle_since
+                    .is_some_and(|since| since.elapsed() >= idle_limit)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for handle in idle {
+            guard.end(handle, End::Asked);
         }
     }
 }
@@ -1596,7 +1727,6 @@ mod tests {
     use super::*;
     use scratch::Scratch;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::mpsc;
 
     /// A tiny stand-in language server: answers every framed message by
     /// echoing it back framed, and exits on `exit`.
@@ -2366,40 +2496,295 @@ while True:
         assert!(host.is_running(handle), "a busy server is not stopped");
     }
 
-    #[test]
-    fn stopping_a_server_that_reads_nothing_waits_for_nothing() {
-        if Command::new("python3").arg("--version").output().is_err() {
-            return;
-        }
-        let (dir, root) = setup_with("deaf", DEAF_SERVER);
+    /// A host running `script` as the server of a root holding `a.rs`: the test's folder (first, so that it is dropped
+    /// last), host, handle, what the page hears, the server's process, and the root.
+    fn running(
+        name: &str,
+        script: &str,
+    ) -> (Scratch, LspHost, u64, mpsc::Receiver<String>, u32, Root) {
+        let (dir, root) = setup_with(name, script);
+        std::fs::write(root.path().join("a.rs"), "").unwrap();
         let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
-        let (sink, _rx) = channel();
+        let (sink, rx) = channel();
         let Started::Running { handle, .. } = host
             .start("project:1", &root, "rust", "page-a", sink)
             .unwrap()
         else {
             panic!()
         };
-        let file = root.path().join("a.rs");
-        std::fs::write(&file, "").unwrap();
-        // Far more than a pipe holds: the write waits, holding the server's input.
-        let change =
-            serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": { "uri": format!("file://{}", file.display()), "version": 2 },
-            "contentChanges": [{ "text": "x".repeat(4 * 1024 * 1024) }] } })
-            .to_string();
+        let pid = lock(&host.inner).servers[&handle].child.id();
+        (dir, host, handle, rx, pid, root)
+    }
+
+    /// Whether a process runs, or waits to be reaped.
+    fn alive(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// A change of `root`'s `a.rs` to `len` characters.
+    fn change(root: &Root, version: usize, len: usize) -> String {
+        serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": { "uri": format!("file://{}", root.path().join("a.rs").display()), "version": version },
+            "contentChanges": [{ "text": "x".repeat(len) }] } })
+        .to_string()
+    }
+
+    /// Far more than a pipe holds.
+    const LARGE: usize = 4 * 1024 * 1024;
+
+    /// Waits until the page hears the server exited.
+    fn hears_exited(rx: &mpsc::Receiver<String>) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Ok(message) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            if message == EXITED_NOTIFICATION {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_server_that_reads_nothing_holds_up_no_call() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (_dir, host, handle, rx, pid, root) = running("deaf", DEAF_SERVER);
+        let messages: Vec<String> = (0..3).map(|n| change(&root, n, LARGE)).collect();
+        // Sent aside, so that a call that waits fails the test instead of hanging it.
+        let (done, sent) = mpsc::channel();
         thread::scope(|scope| {
-            let writing = scope.spawn(|| host.send(handle, "page-a", &change));
-            thread::sleep(Duration::from_millis(300));
-            assert!(!writing.is_finished(), "the write waits on the full pipe");
-            let started = Instant::now();
-            host.stop(handle);
+            scope.spawn(|| {
+                for message in &messages {
+                    host.send(handle, "page-a", message).unwrap();
+                }
+                let stopping = Instant::now();
+                host.stop(handle);
+                done.send(stopping.elapsed()).unwrap();
+            });
+            let in_time = sent.recv_timeout(Duration::from_secs(20));
+            if in_time.is_err() {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            }
+            assert!(in_time.expect("no call waits for the server") < Duration::from_secs(1));
+        });
+        assert!(!host.is_running(handle));
+        assert!(hears_exited(&rx), "killed at the end of the grace");
+    }
+
+    #[test]
+    fn messages_reach_a_server_in_the_order_they_were_sent() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (_dir, host, handle, rx, _, root) = running("order", ECHO_SERVER);
+        // Large ones between small ones: the small one after a large one must not overtake it.
+        for version in 0..60 {
+            let len = if version % 20 == 0 { LARGE } else { 1 };
+            host.send(handle, "page-a", &change(&root, version, len))
+                .unwrap();
+        }
+        for version in 0..60 {
+            let echoed = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let echoed: serde_json::Value = serde_json::from_str(&echoed).unwrap();
+            assert_eq!(echoed["params"]["textDocument"]["version"], version);
+        }
+        // All written: nothing counts as waiting any more.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let behind = || {
+            let inner = lock(&host.inner);
+            let behind = backlog(&inner.servers[&handle].backlog);
+            (behind.bytes, behind.writing_since.is_some())
+        };
+        while behind() != (0, false) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(behind(), (0, false));
+    }
+
+    #[test]
+    fn a_server_that_stopped_reading_is_stopped_by_the_next_message() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        type Fall = fn(&mut Backlog);
+        let cases: [(&str, Fall); 2] = [
+            ("stuck-full", |behind| behind.bytes = MAX_QUEUED_BYTES),
+            ("stuck-long", |behind| {
+                behind.writing_since = Instant::now().checked_sub(HUNG_AFTER);
+            }),
+        ];
+        for (name, fall_behind) in cases {
+            if name == "stuck-long" && !clock_reaches_back() {
+                continue;
+            }
+            let (_dir, host, handle, rx, pid, root) = running(name, DEAF_SERVER);
+            host.send(handle, "page-a", &change(&root, 1, LARGE))
+                .unwrap();
+            // Its writer is at it.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let writing = || {
+                let inner = lock(&host.inner);
+                backlog(&inner.servers[&handle].backlog)
+                    .writing_since
+                    .is_some()
+            };
+            while !writing() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            // Behind, but not too far: it runs on.
+            host.send(handle, "page-a", &change(&root, 2, 1)).unwrap();
+            fall_behind(&mut backlog(&lock(&host.inner).servers[&handle].backlog));
             assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "stop waits for nothing"
+                host.send(handle, "page-a", &change(&root, 3, 1)).is_err(),
+                "{name}"
             );
-            // The kill at the end of the grace frees the write.
-            assert!(writing.join().unwrap().is_err());
+            assert!(!host.is_running(handle), "{name}");
+            assert!(hears_exited(&rx), "{name}");
+            host.shutdown();
+            assert!(!alive(pid), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_backlog_takes_any_one_message_and_then_up_to_its_limit() {
+        let behind = |bytes| Backlog {
+            bytes,
+            writing_since: Some(Instant::now()),
+        };
+        assert!(!behind(0).is_stuck(MAX_QUEUED_BYTES + 1));
+        assert!(!behind(1).is_stuck(MAX_QUEUED_BYTES - 1));
+        assert!(behind(1).is_stuck(MAX_QUEUED_BYTES));
+        assert!(behind(1).is_stuck(usize::MAX));
+    }
+
+    /// A server that closes its input and runs on.
+    const CLOSED_SERVER: &str = r#"#!/usr/bin/env python3
+import os, sys, time
+os.close(0)
+body = b'{"jsonrpc":"2.0","method":"closed"}'
+sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+sys.stdout.buffer.flush()
+while True:
+    time.sleep(60)
+"#;
+
+    #[test]
+    fn a_failed_write_ends_the_server_and_the_page_hears_it() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (_dir, host, handle, rx, pid, root) = running("closed", CLOSED_SERVER);
+        assert!(
+            rx.recv_timeout(Duration::from_secs(20))
+                .unwrap()
+                .contains("closed")
+        );
+        host.send(handle, "page-a", &change(&root, 1, 1)).unwrap();
+        assert!(hears_exited(&rx));
+        assert!(!host.is_running(handle));
+        host.shutdown();
+        assert!(!alive(pid));
+    }
+
+    #[test]
+    fn a_shutdown_leaves_no_server_running_and_starts_none_again() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        // Neither reads nor exits: only the kill at the end of the grace ends it, and the shutdown waits for that —
+        // for one stopped just before, too.
+        for stopped_before in [false, true] {
+            let (_dir, host, handle, _rx, pid, root) =
+                running(&format!("shutdown-{stopped_before}"), DEAF_SERVER);
+            assert!(alive(pid));
+            if stopped_before {
+                host.stop(handle);
+            }
+            let started = Instant::now();
+            host.shutdown();
+            assert!(started.elapsed() < EXIT_GRACE + REAP_GRACE * 2);
+            assert!(!alive(pid), "gone, and reaped");
+            assert!(!host.is_running(handle));
+            let (sink, _rx) = channel();
+            assert!(matches!(
+                host.start("project:1", &root, "rust", "page-a", sink),
+                Err(FilesError::Refused { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_page_that_hears_a_server_exited_can_start_it_anew() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, root) = setup_with("anew", "#!/bin/sh\nexit 0\n");
+        let host = Arc::new(LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]));
+        let (tell, heard) = mpsc::channel();
+        let (tell, seen) = (Mutex::new(tell), Arc::downgrade(&host));
+        let sink: Sink = Arc::new(move |message| {
+            if message == EXITED_NOTIFICATION
+                && let Some(host) = seen.upgrade()
+            {
+                let left = lock(&host.inner).servers.len();
+                let _ = tell.lock().unwrap().send(left);
+            }
+        });
+        host.start("project:1", &root, "rust", "page-a", sink)
+            .unwrap();
+        let left = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(left, 0, "forgotten before the page hears it");
+    }
+
+    #[test]
+    fn a_slow_start_holds_up_no_message_and_a_shutdown_ends_it() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, host, handle, _rx, _, root) = running("slow", ECHO_SERVER);
+        // From here on the toolchain takes its time to say where it lives.
+        let (rustc, asked) = (dir.join("bin/rustc"), dir.join("asked"));
+        std::fs::write(
+            &rustc,
+            format!(
+                "#!/bin/sh\n/usr/bin/touch '{}'\n/bin/sleep 1\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        thread::scope(|scope| {
+            let (sink, _rx) = channel();
+            let starting = scope.spawn(|| host.start("project:2", &root, "rust", "page-a", sink));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !asked.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let sending = Instant::now();
+            host.send(handle, "page-a", &change(&root, 1, 1)).unwrap();
+            host.opened(handle, "page-a");
+            assert!(
+                sending.elapsed() < Duration::from_secs(1),
+                "sent while the other starts"
+            );
+            assert!(!starting.is_finished());
+            // Without its program, an attempt to run the server would fail in another way than a refusal.
+            std::fs::remove_file(dir.join("bin/rust-analyzer")).unwrap();
+            host.shutdown();
+            assert!(
+                host.starting.try_lock().is_ok(),
+                "the shutdown waited for the start"
+            );
+            assert!(
+                matches!(starting.join().unwrap(), Err(FilesError::Refused { .. })),
+                "nothing was started after the shutdown"
+            );
+            assert!(lock(&host.inner).servers.is_empty());
         });
     }
 
@@ -2408,27 +2793,10 @@ while True:
         if Command::new("python3").arg("--version").output().is_err() {
             return;
         }
-        let (dir, root) = setup_with("dropped", DEAF_SERVER);
-        let host = LspHost::new(dir.join("lsp.json"), vec![dir.join("bin")]);
-        let (sink, _rx) = channel();
-        let Started::Running { handle, .. } = host
-            .start("project:1", &root, "rust", "page-a", sink)
-            .unwrap()
-        else {
-            panic!()
-        };
-        let pid = lock(&host.inner).servers[&handle].child.id();
-        let alive = || {
-            Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        assert!(alive());
-        // It neither reads nor exits: only the kill at the end of the grace ends it, and the drop waits for that.
+        let (_dir, host, _, _rx, pid, _root) = running("dropped", DEAF_SERVER);
+        assert!(alive(pid));
         drop(host);
-        assert!(!alive(), "gone, and reaped");
+        assert!(!alive(pid), "gone, and reaped");
     }
 
     /// Makes every request of `handle`'s still waiting look as if it had waited `by` longer.
