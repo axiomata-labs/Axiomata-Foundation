@@ -17,13 +17,14 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   Messages' scripting; `shortcuts`: listing and running the owner's shortcuts; `apps`: opening apps by bundle
   identifier and `https` addresses; shells, automation tools and the keychain never). It knows nothing of models.
   Used by Lirvel.
-- `crates/axiomata-script` — scripts (`docs/plans/plugins.md`, Lirvel `companion.md` §8x): a model-written
-  JavaScript or TypeScript (types stripped by oxc) run in QuickJS through `rquickjs`, whose only way out is
-  `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` (GHSA-rxpx-wj25-jhqq:
-  fixed in the engine rquickjs 0.15 bundles, still left out to keep the engine's attack surface small — the owner's
-  decision to bring back); limits on memory, calls, output and `wait`; ends on stop, deadline, or a script waiting for
-  nothing — though one written for it can still outlast its deadline (the crate's docs say how). Lirvel first; Glut's
-  `codemode.rs` moves onto it after its launch.
+- `crates/axiomata-script` — scripts (`docs/plans/plugins.md`, `docs/plans/script-process.md`, Lirvel `companion.md`
+  §8x): a model-written JavaScript or TypeScript (types stripped by oxc) run in QuickJS through `rquickjs`, each in a
+  process of its own: the app's program started again (`serve_child`, first thing in `main`), which closes what it
+  inherited and locks itself in (`child.rs`, macOS only so far; no lock, no script) before it reads anything. The host
+  (`host.rs`) takes that process for hostile, checks all it sends, and ends it at a stop or the deadline. The only way
+  out is `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` yet (owner: back
+  once macOS and Linux are both locked in); limits on memory, calls, output and `wait`. Lirvel first; Glut's
+  `codemode.rs` moves onto it once Linux is done.
 - `crates/axiomata-plugin` — plugins (`docs/plans/plugins.md`): WebAssembly components with a WIT interface
   (`wit/plugin.wit`, `axiomata:plugin`; each app adds its world), fetched from a GitHub release, an HTTPS address or a
   folder, checked (manifest, SHA-256, imports against the rights asked for, exports), translated once into machine

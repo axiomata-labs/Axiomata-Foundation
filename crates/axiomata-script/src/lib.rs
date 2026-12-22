@@ -3,81 +3,57 @@
 //! instead of riding along in every later step. Started as Glut's code mode (`../Axiomata-Glut`, `codemode.rs`, after
 //! Pi's); planned in `docs/plans/plugins.md` and Lirvel's `companion.md` §8x.
 //!
+//! * **A process of its own**: the host starts its own program again for every script ([`serve_child`]), which lets go
+//!   of all it was started with, locks itself in — no file, no network, no other program — and only then reads the
+//!   script. When the script is stopped or its time is up the host ends that process, whatever the script does; a crash
+//!   of the engine ends the script and nothing else. Where the process cannot be locked in, no script runs
+//!   ([`available`]).
 //! * **`QuickJS` through `rquickjs`**: the script is the body of an async function, so `await` and `return` work at the
 //!   top. TypeScript loses its types first (oxc). No Node, no `fetch`, no `require`, no file system, no timers but
 //!   `wait(seconds)` ([`Limits::max_wait`]), which the host may cut short ([`Nudge`]) — the only way out is
 //!   `tools.<name>(args)`.
 //! * **The host answers every call** ([`Request`]): this crate calls no tool of its own. Whatever guards a host has —
-//!   its switches, its gate, asking its owner — a call from a script passes them as a direct call would.
+//!   its switches, its gate, asking its owner — a call from a script passes them as a direct call would. What comes
+//!   from the script's process is checked here, in the host, as if the script had written it itself.
 //! * **No regular expressions**: neither `RegExp` nor regex literals; scripts use the string methods. Compiling one
-//!   could write past its buffer after an out-of-memory (GHSA-rxpx-wj25-jhqq, 2026-07) — in the host's process, from a
-//!   script a prompt can steer. The bundled engine has the fix, but the compiler and the matcher stay out as one more
-//!   part of the engine such a script could attack.
-//! * **The engine is no wall**: its memory errors (RUSTSEC-2026-0709, 2026-12) are the host's. Keep `rquickjs` at the
-//!   newest release. Nor does the deadline end every script: the engine goes on after an interrupt in places, and one
-//!   written for it can still hold the host's thread (security audit 2026-12-22: a job that keeps making promises whose
-//!   executors loop, in a release build). Only a patched engine or a process of its own closes that.
-//! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes
-//!   (a busy loop, a pending call or a wait included; the exception is above), or when it waits for nothing — a promise
-//!   no call and no wait will ever settle.
+//!   could write past its buffer after an out-of-memory (GHSA-rxpx-wj25-jhqq, 2026-07; the bundled engine has the fix).
+//! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes,
+//!   or when it waits for nothing — a promise no call and no wait will ever settle.
 //!
-//! [`run`] needs a tokio runtime with its timer, on a thread with at least 1 MiB of stack. The host answers its
-//! [`Request`]s off the task that runs it (another task or thread): a tool that blocks it would hold the watch, and
-//! with it the deadline and the stop. How many scripts run at once is the host's to decide: each holds a whole
-//! JavaScript runtime of up to [`Limits::memory_bytes`].
+//! **An app calls [`serve_child`] first thing in `main`**, before a window, a log or a thread: without it [`run`] runs
+//! nothing. A test program has no `main` of its own; [`serve_child_in_tests`] is for that.
+//!
+//! [`run`] needs a tokio runtime with its timer. The host answers its [`Request`]s off the task that runs it (another
+//! task or thread): a tool that blocks it would hold up the deadline and the stop. How many scripts run at once is the
+//! host's to decide: each is a process with up to [`Limits::memory_bytes`] for its JavaScript.
 //!
 //! TypeScript is parsed as a module and then run inside a function: `namespace` is not supported.
 
 mod catalog;
+mod child;
+mod engine;
+mod host;
+mod store;
 mod typescript;
+mod wire;
 
 use std::collections::HashMap;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rquickjs::context::intrinsic;
-use rquickjs::prelude::Async;
-use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Function, JobError, Promise,
-    Value as JsValue, qjs,
-};
-use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc, oneshot};
+use serde_json::Value;
+use tokio::sync::{Notify, oneshot};
 
 pub use catalog::{Catalog, ToolSpec, declarations};
+pub use host::{Unavailable, available, run, serve_child};
 
-/// `store()`: one value, and all values together, in characters.
-const MAX_STORED_VALUE_CHARS: usize = 262_144;
-const MAX_STORED_TOTAL_CHARS: usize = 1_048_576;
-/// `store()`: a key's length and how many keys are kept.
-const MAX_STORED_KEY_CHARS: usize = 200;
-const MAX_STORED_KEYS: usize = 1_000;
-/// How often the watch looks whether a script was stopped, ran out of time or waits for nothing.
-const TICK: Duration = Duration::from_millis(50);
-/// Ticks in a row with no call open, no wait running and nothing happening before a script counts as waiting for
-/// nothing: a script that can go on is polled at once when its call returns, so two quiet ticks are no slow script.
-const QUIET_TICKS: u32 = 2;
-/// The stack `QuickJS` may use: a thread running [`run`] needs this and its own frames, so at least 1 MiB.
-const JS_STACK_BYTES: usize = 256 * 1024;
-/// The memory a script's limit grows by with each interrupt.
-const INTERRUPT_BYTES: usize = 64 * 1024;
 /// The line that stands for output dropped once the buffer is full.
 const DROPPED: &str = "[… more output dropped: the script printed too much]";
-
-/// The JavaScript a script gets: what `QuickJS` offers **but regular expressions** (see the crate's documentation).
-type Intrinsics = (
-    intrinsic::Date,
-    intrinsic::Eval,
-    intrinsic::Json,
-    intrinsic::Proxy,
-    intrinsic::MapSet,
-    intrinsic::TypedArrays,
-    intrinsic::Promise,
-    intrinsic::WeakRef,
-    intrinsic::DOMException,
-);
+/// The longest tool name a call may carry.
+const MAX_NAME_CHARS: usize = 64;
+/// How many waits a script may have running at once.
+const MAX_WAITS: usize = 16;
 
 /// The language a script is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,7 +168,7 @@ pub struct Limits {
     /// Characters of its output the host gets; beyond them head and tail stay, with one line between that says how
     /// much was left out, and [`Ended::cut`] says so.
     pub max_output_chars: usize,
-    /// The longest script, in characters: TypeScript is parsed on the host's side of the sandbox.
+    /// The longest script, in characters.
     pub max_source_chars: usize,
     /// The longest one `wait(seconds)` may ask for; a longer one is refused.
     pub max_wait: Duration,
@@ -321,6 +297,12 @@ impl Interrupt {
         Nudge(Arc::clone(&self.wake))
     }
 
+    /// The same with a deadline `by` later.
+    fn moved_on(mut self, by: Duration) -> Self {
+        self.deadline += by;
+        self
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -368,731 +350,40 @@ impl Ended {
     }
 }
 
-/// What the watch sees of a running script.
+/// How much of a script's output is kept until it ends, in characters: the host gets less anyway, and a loop printing
+/// for ever must not fill the memory.
+fn buffered(max_output_chars: usize) -> usize {
+    max_output_chars.saturating_mul(10)
+}
+
+/// Why a call with too large arguments is refused.
+fn too_large(max_argument_bytes: usize) -> String {
+    format!("the arguments are larger than {max_argument_bytes} bytes")
+}
+
+/// What a script printed so far, in characters, a newline for each line. Both sides count: the script's process so as
+/// not to send what is dropped anyway, the host because it trusts no process.
 #[derive(Default)]
-struct Activity {
-    /// Calls and waits not yet settled.
-    open: AtomicUsize,
-    /// Rises with everything a script does through the host: a call, an answer, a wait, a line.
-    steps: AtomicU64,
-    /// Tool calls made.
-    calls: AtomicUsize,
-}
-
-impl Activity {
-    fn step(&self) {
-        self.steps.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// While a call or a wait is open: closes it however its future ends, dropped included.
-struct Open<'a>(&'a Activity);
-
-impl<'a> Open<'a> {
-    fn new(activity: &'a Activity) -> Self {
-        activity.open.fetch_add(1, Ordering::SeqCst);
-        activity.step();
-        Self(activity)
-    }
-}
-
-impl Drop for Open<'_> {
-    fn drop(&mut self) {
-        self.0.open.fetch_sub(1, Ordering::SeqCst);
-        self.0.step();
-    }
-}
-
-/// The JavaScript every script runs behind: the globals, built on the few Rust functions below.
-const PRELUDE: &str = r#"
-(() => {
-  // The Rust helpers, held here and taken off the globals: a script reaches the host only through what follows.
-  const emit = __emit, call = __call, pause = __wait, find = __search, describe = __describe, names = __names,
-        keep = __store, fetch = __load, MAX_CALLS = __max_calls;
-  for (const k of ["__emit", "__call", "__wait", "__search", "__describe", "__names", "__store", "__load", "__max_calls"])
-    delete globalThis[k];
-  const str = (v) => {
-    if (typeof v === "string") return v;
-    if (v === undefined) return "undefined";
-    try {
-      if (v instanceof Error) return String(v);
-      const plain = (_, x) => x instanceof Map ? Object.fromEntries(x) : (x instanceof Set ? [...x] : x);
-      return JSON.stringify(v, plain, 2) ?? String(v);
-    } catch (_) {
-      try { return String(v); } catch (_) { return "[a value that cannot be printed]"; }
-    }
-  };
-  globalThis.__str = str;
-  // Setting the first leaks its old value, and the engine aborts the host's process over a leak when the script ends; a
-  // function in either is called where the interrupt gets lost (security audit 2026-12-22).
-  for (const [name, value] of [["stackTraceLimit", 10], ["prepareStackTrace", undefined]])
-    Object.defineProperty(Error, name, { value, writable: false, configurable: false });
-  // Builtins that walk an array's length natively never meet the interrupt: a long one would hold the host's thread
-  // past every deadline (security audit 2026-11-18). No real array of a script comes near this length.
-  const MAX_LENGTH = 5000000;
-  const guard = (owner, name, lengthOf) => {
-    const original = owner[name];
-    if (typeof original !== "function") return;
-    Object.defineProperty(owner, name, {
-      value: function (...a) {
-        if (lengthOf(this, a) > MAX_LENGTH) throw new RangeError("arrays longer than 5000000 are not supported");
-        return original.apply(this, a);
-      },
-      writable: true, configurable: true,
-    });
-  };
-  const length = (x) => { try { return Number(x?.length) || 0; } catch (_) { return Infinity; } };
-  for (const name of Object.getOwnPropertyNames(Array.prototype))
-    if (name !== "constructor") guard(Array.prototype, name, (self) => length(self));
-  guard(Array, "from", (_, a) => length(a[0]));
-  const say = (...a) => emit(a.map(str).join(" "));
-  globalThis.text = say;
-  globalThis.console = Object.freeze({
-    log: say,
-    info: say,
-    warn: (...a) => emit("warn: " + a.map(str).join(" ")),
-    error: (...a) => emit("error: " + a.map(str).join(" ")),
-  });
-  let calls = 0;
-  globalThis.tools = new Proxy({}, {
-    get(_, name) {
-      if (typeof name !== "string") return undefined;
-      return async (args) => {
-        // Refused here, before any work on the host's side.
-        if (calls >= MAX_CALLS) throw new Error("too many tool calls: at most " + MAX_CALLS + " per script");
-        calls++;
-        const [ok, out] = JSON.parse(await call(name, JSON.stringify(args ?? {}) ?? "{}"));
-        if (!ok) throw new Error(out);
-        return out;
-      };
-    },
-  });
-  let waiting = 0;
-  globalThis.wait = async (seconds) => {
-    if (waiting >= 16) throw new Error("too many waits at once");
-    waiting++;
-    try {
-      const [ok, out] = JSON.parse(await pause(Number(seconds)));
-      if (!ok) throw new Error(out);
-      return out;
-    } finally {
-      waiting--;
-    }
-  };
-  globalThis.searchTools = (q) => JSON.parse(find(String(q ?? "")));
-  globalThis.describeTool = (n) => JSON.parse(describe(String(n)));
-  globalThis.ALL_TOOLS = Object.freeze(JSON.parse(names()));
-  globalThis.store = (k, v) => {
-    const refused = keep(String(k), JSON.stringify(v ?? null) ?? "null");
-    if (refused) throw new Error(refused);
-  };
-  globalThis.load = (k) => { const s = fetch(String(k)); return s == null ? undefined : JSON.parse(s); };
-})();
-"#;
-
-/// Runs `script`; every tool call goes out through `requests` and is answered by the host. Returns how it ended.
-pub async fn run(
-    script: Script,
-    catalog: Arc<Catalog>,
-    kept: Kept,
-    limits: Limits,
-    interrupt: Interrupt,
-    requests: mpsc::Sender<Request>,
-) -> Ended {
-    if script.code.chars().count() > limits.max_source_chars {
-        return failed(
-            format!(
-                "the script is longer than {} characters",
-                limits.max_source_chars
-            ),
-            &limits,
-        );
-    }
-    // Wrapped before TypeScript is stripped: a `return` at the top is no valid program on its own. The script's
-    // first line stays line 1, so an error's line is the model's; whatever it throws reaches the host as an Error.
-    let wrapped = format!(
-        "(async () => {{{}\n}})().catch((e) => {{ throw e instanceof Error ? e : new Error(__str(e)); }})",
-        script.code
-    );
-    let source = match script.language {
-        Language::JavaScript => wrapped,
-        Language::TypeScript => {
-            let stripped = tokio::select! {
-                stripped = typescript::strip(wrapped) => stripped,
-                () = over(&interrupt) => return interrupted(&interrupt),
-            };
-            match stripped {
-                Ok(source) => source,
-                Err(why) => {
-                    return failed(format!("the TypeScript could not be read: {why}"), &limits);
-                }
-            }
-        }
-    };
-    let runtime = match AsyncRuntime::new() {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            return failed(
-                format!("the script runtime could not start: {err}"),
-                &limits,
-            );
-        }
-    };
-    runtime.set_memory_limit(limits.memory_bytes).await;
-    // A deep recursion ends as a RangeError inside the script, never as an overflow of the host thread's stack.
-    runtime.set_max_stack_size(JS_STACK_BYTES).await;
-    let context = match AsyncContext::custom::<Intrinsics>(&runtime).await {
-        Ok(context) => context,
-        Err(err) => {
-            return failed(
-                format!("the script runtime could not start: {err}"),
-                &limits,
-            );
-        }
-    };
-    let busy = interrupt.clone();
-    let mut engine = context
-        .with(|ctx| Engine::of(&ctx, limits.memory_bytes))
-        .await;
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let noted = Arc::clone(&interrupted);
-    runtime
-        .set_interrupt_handler(Some(Box::new(move || {
-            let over = busy.over();
-            if over {
-                noted.store(true, Ordering::SeqCst);
-                engine.end();
-            }
-            over
-        })))
-        .await;
-    let output: Arc<Mutex<Output>> = Arc::default();
-    let stores = Arc::new(Stores {
-        kept: Arc::clone(&kept),
-        written: Mutex::default(),
-    });
-    let activity = Arc::new(Activity::default());
-    let host = Host {
-        interrupt: interrupt.clone(),
-        catalog,
-        output: Arc::clone(&output),
-        stores: Arc::clone(&stores),
-        requests,
-        activity: Arc::clone(&activity),
-        limits,
-    };
-    let evaluation = async {
-        match context
-            .async_with(async move |ctx| evaluate(ctx, source, host).await)
-            .await
-        {
-            Ok(result) => result,
-            Err(job) => Err(reason(&context, &job).await),
-        }
-    };
-    // Biased: a script that can finish finishes before the watch looks again.
-    let result = tokio::select! {
-        biased;
-        result = evaluation => Ok(result),
-        ending = watch(&interrupt, &activity) => Err(ending),
-    };
-    let mut text = output
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .lines
-        .join("\n");
-    let mut add = |line: &str| {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(line);
-    };
-    // An interrupted script did not finish, even if it swallowed the interrupt and returned.
-    let result = match result {
-        _ if interrupted.load(Ordering::SeqCst) => Err(Ending::Interrupted),
-        Ok(Err(_)) if interrupt.over() => Err(Ending::Interrupted),
-        result => result,
-    };
-    let ending = match result {
-        Ok(Ok(Some(returned))) => {
-            add(&returned);
-            Ending::Returned
-        }
-        Ok(Ok(None)) => Ending::Returned,
-        Err(Ending::Interrupted) => {
-            add(if interrupt.stopped() {
-                "Script stopped."
-            } else {
-                "Script interrupted: its time ran out."
-            });
-            Ending::Interrupted
-        }
-        Ok(Err(error)) => {
-            add(&format!("Script error: {error}"));
-            Ending::Failed
-        }
-        Err(ending) => {
-            add("Script ended: it waits for something no tool call and no wait will bring.");
-            ending
-        }
-    };
-    if ending == Ending::Returned {
-        stores.keep();
-    }
-    if text.trim().is_empty() {
-        text = "(the script printed and returned nothing)".into();
-    }
-    let (text, cut) = bounded(text, limits.max_output_chars);
-    Ended {
-        ending,
-        text,
-        cut,
-        calls: activity.calls.load(Ordering::SeqCst),
-    }
-}
-
-fn failed(reason: String, limits: &Limits) -> Ended {
-    let (text, cut) = bounded(format!("error: {reason}"), limits.max_output_chars);
-    Ended {
-        ending: Ending::Failed,
-        text,
-        cut,
-        calls: 0,
-    }
-}
-
-fn interrupted(interrupt: &Interrupt) -> Ended {
-    let text = if interrupt.stopped() {
-        "Script stopped."
-    } else {
-        "Script interrupted: its time ran out."
-    };
-    Ended {
-        ending: Ending::Interrupted,
-        text: text.into(),
-        cut: false,
-        calls: 0,
-    }
-}
-
-/// Settles once the script is stopped or its time is up.
-async fn over(interrupt: &Interrupt) {
-    while !interrupt.over() {
-        tokio::time::sleep(TICK).await;
-    }
-}
-
-/// Ends a script that was stopped, ran out of time, or waits with nothing open and nothing happening.
-async fn watch(interrupt: &Interrupt, activity: &Activity) -> Ending {
-    let mut seen = activity.steps.load(Ordering::SeqCst);
-    let mut quiet = 0;
-    loop {
-        tokio::time::sleep(TICK).await;
-        if interrupt.over() {
-            return Ending::Interrupted;
-        }
-        let steps = activity.steps.load(Ordering::SeqCst);
-        if activity.open.load(Ordering::SeqCst) == 0 && steps == seen {
-            quiet += 1;
-            if quiet >= QUIET_TICKS {
-                return Ending::Stuck;
-            }
-        } else {
-            quiet = 0;
-        }
-        seen = steps;
-    }
-}
-
-/// The engine a script runs in, for its interrupt handler: what ends a script the interrupt alone does not. Thrown
-/// inside a `Promise`'s executor or a `then`, the engine turns the interrupt into a rejected promise and goes on, so a
-/// script that keeps calling such functions would hold the host's thread forever.
-struct Engine {
-    context: NonNull<qjs::JSContext>,
-    memory_bytes: usize,
-    /// Whether the job that ends the script is queued.
-    ending: bool,
-}
-
-// SAFETY: the pointer is used only in the runtime's own interrupt handler, which the engine calls on the thread that
-// runs it, under the runtime's lock.
-unsafe impl Send for Engine {}
-
-impl Engine {
-    fn of(ctx: &Ctx<'_>, memory_bytes: usize) -> Self {
-        Self {
-            context: ctx.as_raw(),
-            memory_bytes,
-            ending: false,
-        }
-    }
-
-    /// Ends the script as far as the engine lets a host do it, by two means. Its stack is taken, so that a function
-    /// called from another fails instead of running until the next interrupt. And a job that fails is queued: the jobs
-    /// stop there, however many the script queues after it.
-    fn end(&mut self) {
-        // SAFETY: called from the interrupt handler of this context's runtime, so both are alive and this thread has
-        // the lock. The limits are numbers the engine sets; a stack of 0 would mean none, hence one byte. The job takes
-        // no arguments, and the engine frees it with the runtime should it never run.
-        unsafe {
-            let context = self.context.as_ptr();
-            let runtime = qjs::JS_GetRuntime(context);
-            qjs::JS_SetMaxStackSize(runtime, 1);
-            // Room for the interrupt's error, each time: without it the engine throws `null`, which a script can catch.
-            self.memory_bytes = self.memory_bytes.saturating_add(INTERRUPT_BYTES);
-            qjs::JS_SetMemoryLimit(runtime, self.memory_bytes as _);
-            if !self.ending {
-                self.ending =
-                    qjs::JS_EnqueueJob(context, Some(ending_job), 0, std::ptr::null_mut()) == 0;
-            }
-        }
-    }
-}
-
-/// The job that ends an interrupted script: it fails, and a failed job ends the evaluation.
-unsafe extern "C" fn ending_job(
-    context: *mut qjs::JSContext,
-    _: std::ffi::c_int,
-    _: *mut qjs::JSValue,
-) -> qjs::JSValue {
-    // SAFETY: the engine calls a job with its live context; the text is a constant without a placeholder.
-    unsafe { qjs::JS_ThrowInternalError(context, c"interrupted".as_ptr()) }
-}
-
-/// What a failed job threw. After its first `await` a script runs in jobs, and what it throws there rejects its promise
-/// like anywhere; a job fails only by what no script can catch — the interrupt, at its deadline or a stop — or where
-/// nobody could: in a callback of `queueMicrotask` or of a `FinalizationRegistry`. Either ends the script, and it did
-/// not return: what it stored is dropped.
-async fn reason(context: &AsyncContext, job: &JobError) -> String {
-    context
-        .with(|ctx| match job.into_value(&ctx) {
-            Ok(thrown) => said(CaughtError::from_error(&ctx, ctx.throw(thrown))),
-            Err(_) => job.to_string(),
-        })
-        .await
-}
-
-/// An error as the model reads it. A thrown value that is no `Error` is named only if it is a string: `rquickjs` would
-/// print its address in the host's memory.
-fn said(error: CaughtError<'_>) -> String {
-    match error {
-        CaughtError::Value(value) => value
-            .as_string()
-            .and_then(|text| text.to_string_lossy().ok())
-            .unwrap_or_else(|| "it threw a value that is no Error".into()),
-        error => error.to_string(),
-    }
-}
-
-/// What the script's globals reach on the Rust side.
-struct Host {
-    interrupt: Interrupt,
-    catalog: Arc<Catalog>,
-    output: Arc<Mutex<Output>>,
-    stores: Arc<Stores>,
-    requests: mpsc::Sender<Request>,
-    activity: Arc<Activity>,
-    limits: Limits,
-}
-
-/// The script, run: `Ok(Some(text))` for a returned value, `Ok(None)` for none, `Err` with the error's message.
-async fn evaluate<'js>(
-    ctx: Ctx<'js>,
-    source: String,
-    host: Host,
-) -> Result<Option<String>, String> {
-    install(&ctx, host).map_err(|err| format!("the script runtime could not start: {err}"))?;
-    let promise: Promise = ctx.eval(source).catch(&ctx).map_err(said)?;
-    let value: JsValue = promise.into_future().await.catch(&ctx).map_err(said)?;
-    if value.is_undefined() {
-        return Ok(None);
-    }
-    let shown: Function = ctx.globals().get("__str").map_err(|err| err.to_string())?;
-    let text: String = shown.call((value,)).catch(&ctx).map_err(said)?;
-    Ok(Some(text))
-}
-
-/// The Rust side of the globals — emit, call, wait, search, describe, names, store, load — then the prelude.
-fn install<'js>(ctx: &Ctx<'js>, host: Host) -> rquickjs::Result<()> {
-    let Host {
-        interrupt,
-        catalog,
-        output,
-        stores,
-        requests,
-        activity,
-        limits,
-    } = host;
-    let globals = ctx.globals();
-    // Taken before the calls' closure takes the interrupt itself.
-    let wake = Arc::clone(&interrupt.wake);
-    globals.set("__max_calls", limits.max_calls)?;
-    // A loop printing forever must not fill the memory outside QuickJS's limit; the host gets less anyway.
-    let max_buffered = limits.max_output_chars.saturating_mul(10);
-    let printing = Arc::clone(&activity);
-    globals.set(
-        "__emit",
-        Function::new(ctx.clone(), move |line: String| {
-            printing.step();
-            output
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(line, max_buffered);
-        })?,
-    )?;
-    let calling = Arc::clone(&activity);
-    let offered = Arc::clone(&catalog);
-    globals.set(
-        "__call",
-        Function::new(
-            ctx.clone(),
-            Async(move |name: String, arguments: String| {
-                let requests = requests.clone();
-                let activity = Arc::clone(&calling);
-                let interrupt = interrupt.clone();
-                let offered = Arc::clone(&offered);
-                async move {
-                    let asked = Asked { name, arguments };
-                    let answer =
-                        call(&activity, &requests, &limits, &offered, &interrupt, asked).await;
-                    let (ok, text) = match answer {
-                        Reply::Done(text) => (true, text),
-                        Reply::Failed(why) => (false, why),
-                    };
-                    Ok::<String, rquickjs::Error>(json!([ok, text]).to_string())
-                }
-            }),
-        )?,
-    )?;
-    let waiting = Arc::clone(&activity);
-    globals.set(
-        "__wait",
-        Function::new(
-            ctx.clone(),
-            // `[true, woken]` when it waited — `woken` when the host cut it short — or `[false, why]`.
-            Async(move |seconds: f64| {
-                let activity = Arc::clone(&waiting);
-                let wake = Arc::clone(&wake);
-                async move {
-                    if !seconds.is_finite() || seconds < 0.0 {
-                        return Ok::<String, rquickjs::Error>(
-                            json!([false, "wait needs a number of seconds"]).to_string(),
-                        );
-                    }
-                    // Compared as seconds first: a huge number is no Duration at all.
-                    if seconds > limits.max_wait.as_secs_f64() {
-                        let most = limits.max_wait.as_secs();
-                        return Ok(json!([
-                            false,
-                            format!("wait at most {most} seconds at a time")
-                        ])
-                        .to_string());
-                    }
-                    let asked = Duration::from_secs_f64(seconds);
-                    let _open = Open::new(&activity);
-                    let woken = tokio::select! {
-                        () = tokio::time::sleep(asked) => false,
-                        () = wake.notified() => true,
-                    };
-                    Ok(json!([true, woken]).to_string())
-                }
-            }),
-        )?,
-    )?;
-    let search = Arc::clone(&catalog);
-    globals.set(
-        "__search",
-        Function::new(ctx.clone(), move |query: String| {
-            search.search(&query).to_string()
-        })?,
-    )?;
-    let describe = Arc::clone(&catalog);
-    globals.set(
-        "__describe",
-        Function::new(ctx.clone(), move |name: String| {
-            describe.describe(&name).to_string()
-        })?,
-    )?;
-    globals.set(
-        "__names",
-        Function::new(ctx.clone(), move || catalog.names().to_string())?,
-    )?;
-    let writing = Arc::clone(&stores);
-    globals.set(
-        "__store",
-        Function::new(
-            ctx.clone(),
-            move |key: String, value: String| -> Option<String> {
-                writing.store(key, value).err().map(str::to_owned)
-            },
-        )?,
-    )?;
-    globals.set(
-        "__load",
-        Function::new(ctx.clone(), move |key: String| -> Option<String> {
-            stores.load(&key)
-        })?,
-    )?;
-    ctx.eval::<(), _>(PRELUDE)
-}
-
-/// A tool call as the script made it, before it is checked.
-struct Asked {
-    name: String,
-    arguments: String,
-}
-
-/// The longest tool name a call may carry.
-const MAX_NAME_CHARS: usize = 64;
-
-/// One tool call, checked, sent to the host and answered — or refused here: a tool the catalog does not hold, a name
-/// no tool could have, arguments that are no JSON object or too large, a call past the limit.
-async fn call(
-    activity: &Activity,
-    requests: &mpsc::Sender<Request>,
-    limits: &Limits,
-    catalog: &Catalog,
-    interrupt: &Interrupt,
-    asked: Asked,
-) -> Reply {
-    let Asked { name, arguments } = asked;
-    let plain = !name.is_empty()
-        && name.chars().count() <= MAX_NAME_CHARS
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    if !plain || !catalog.specs.iter().any(|spec| spec.name == name) {
-        let shown: String = name
-            .chars()
-            .take(MAX_NAME_CHARS)
-            .filter(|c| !c.is_control())
-            .collect();
-        return Reply::Failed(format!("there is no tool {shown} for scripts"));
-    }
-    if arguments.len() > limits.max_argument_bytes {
-        return Reply::Failed(format!(
-            "the arguments are larger than {} bytes",
-            limits.max_argument_bytes
-        ));
-    }
-    // Read once and written anew: the host gets one plain JSON object, never text two parsers could read apart.
-    let arguments = match serde_json::from_str::<Value>(&arguments) {
-        Ok(object @ Value::Object(_)) => object.to_string(),
-        Ok(_) => return Reply::Failed("the arguments must be an object".into()),
-        Err(err) => return Reply::Failed(format!("the arguments are no JSON: {err}")),
-    };
-    // Counted before the call goes out: two calls started together must not both pass the last place.
-    if activity.calls.fetch_add(1, Ordering::SeqCst) >= limits.max_calls {
-        activity.calls.fetch_sub(1, Ordering::SeqCst);
-        return Reply::Failed(format!(
-            "too many tool calls: at most {} per script",
-            limits.max_calls
-        ));
-    }
-    let _open = Open::new(activity);
-    let (reply, answer) = oneshot::channel();
-    let request = Request {
-        name,
-        arguments,
-        reply,
-        interrupt: interrupt.clone(),
-    };
-    match requests.send(request).await {
-        Ok(()) => answer
-            .await
-            .unwrap_or_else(|_| Reply::Failed("the host ended".into())),
-        Err(_) => Reply::Failed("the host ended".into()),
-    }
-}
-
-/// What a script printed: its lines and their characters, a newline each, counted as they come.
-#[derive(Default)]
-struct Output {
-    lines: Vec<String>,
+struct Printed {
     chars: usize,
+    dropped: bool,
 }
 
-impl Output {
-    /// Keeps `line` while all lines stay within `max` characters; past it one [`DROPPED`] line stands for the rest.
-    fn push(&mut self, line: String, max: usize) {
+impl Printed {
+    /// `line` while all stay within `max` characters, then once [`DROPPED`] for the rest until a line fits again.
+    fn keep(&mut self, line: String, max: usize) -> Option<String> {
         let size = line.chars().count() + 1;
         if self.chars + size <= max {
             self.chars += size;
-            self.lines.push(line);
-        } else if self.lines.last().is_none_or(|last| last != DROPPED) {
-            self.lines.push(DROPPED.to_owned());
+            self.dropped = false;
+            Some(line)
+        } else if self.dropped {
+            None
+        } else {
+            self.dropped = true;
+            Some(DROPPED.to_owned())
         }
     }
-}
-
-/// The values a script keeps: what was kept before it, and its own writes, which join the kept ones only when it
-/// returns — so two scripts at once lose nothing of each other's.
-struct Stores {
-    kept: Kept,
-    written: Mutex<HashMap<String, String>>,
-}
-
-impl Stores {
-    fn load(&self, key: &str) -> Option<String> {
-        if let Some(value) = self
-            .written
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(key)
-        {
-            return Some(value.clone());
-        }
-        self.kept
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(key)
-            .cloned()
-    }
-
-    /// Writes one value for this script, within the limits on keys, values and all together.
-    fn store(&self, key: String, value: String) -> Result<(), &'static str> {
-        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let mut written = self.written.lock().unwrap_or_else(|p| p.into_inner());
-        let mut all: HashMap<&String, &String> = kept.iter().collect();
-        all.extend(written.iter());
-        fits(&all, &key, &value)?;
-        drop(all);
-        written.insert(key, value);
-        Ok(())
-    }
-
-    /// The script returned: its writes join the kept values, each as long as it still fits.
-    fn keep(&self) {
-        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let written = std::mem::take(&mut *self.written.lock().unwrap_or_else(|p| p.into_inner()));
-        for (key, value) in written {
-            let all: HashMap<&String, &String> = kept.iter().collect();
-            if fits(&all, &key, &value).is_ok() {
-                kept.insert(key, value);
-            }
-        }
-    }
-}
-
-/// Whether `key` with `value` fits beside `all`: the limits on one value, one key, the keys and all together.
-fn fits(all: &HashMap<&String, &String>, key: &str, value: &str) -> Result<(), &'static str> {
-    if value.chars().count() > MAX_STORED_VALUE_CHARS {
-        return Err("store: the value is too large");
-    }
-    let new_key = !all.keys().any(|k| k.as_str() == key);
-    if key.chars().count() > MAX_STORED_KEY_CHARS || (new_key && all.len() >= MAX_STORED_KEYS) {
-        return Err("store: too long a key, or too many keys");
-    }
-    // Keys count too: many large keys with empty values would grow the map as well.
-    let total: usize = all
-        .iter()
-        .filter(|(k, _)| k.as_str() != key)
-        .map(|(k, v)| k.chars().count() + v.chars().count())
-        .sum();
-    if total + key.chars().count() + value.chars().count() > MAX_STORED_TOTAL_CHARS {
-        return Err("store: the store is full");
-    }
-    Ok(())
 }
 
 /// The output within `max` characters: whole when it fits; else two thirds head, one third tail and a line between
@@ -1113,5 +404,31 @@ fn bounded(text: String, max: usize) -> (String, bool) {
     )
 }
 
+/// Lets a test program run scripts: once per crate whose tests do, in a `#[cfg(test)]` module.
+///
+/// A test program is started again for each script as an app is, but its `main` belongs to the test harness. This puts
+/// [`serve_child`] before that `main`.
+#[macro_export]
+macro_rules! serve_child_in_tests {
+    () => {
+        const _: () = {
+            extern "C" fn serve() {
+                $crate::serve_child();
+            }
+            // SAFETY: a list of functions without arguments the loader calls before `main`, on every system a script
+            // runs on.
+            #[used]
+            #[cfg_attr(
+                target_vendor = "apple",
+                unsafe(link_section = "__DATA,__mod_init_func")
+            )]
+            #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+            static SERVE: extern "C" fn() = serve;
+        };
+    };
+}
+
+#[cfg(test)]
+mod process_tests;
 #[cfg(test)]
 mod tests;

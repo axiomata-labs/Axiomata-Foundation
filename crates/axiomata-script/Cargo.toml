@@ -7,8 +7,10 @@ repository.workspace = true
 description = "Scripts for the Axiomata apps: a model-written JavaScript or TypeScript run in QuickJS, whose only way out is a host's tools — every call answered by the host on its own path. Knows no tools of its own."
 
 [dependencies]
+libc.workspace = true
 oxc.workspace = true
 rquickjs.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

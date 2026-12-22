@@ -1,8 +1,9 @@
 # Skripte in einem eigenen Prozess (`axiomata-script`)
 
 Stand 2026-12-22. Die Idee kommt aus dem Security-Audit zu rquickjs 0.15, vorgeschlagen von der Foundation-Session. Der
-Owner lässt sie bauen, wenn die Sessions der betroffenen Apps einverstanden sind. Lirvel, Glut, Axiomata-OS und Lohe sind
-es seit dem 2026-12-22; ihre Bedingungen stehen im Text. Gebaut wird auf dem Zweig `script-process`.
+  Owner lässt sie bauen, wenn die Sessions der betroffenen Apps einverstanden sind. Lirvel, Glut, Axiomata-OS und Lohe
+  sind es seit dem 2026-12-22; ihre Bedingungen stehen im Text. Die Schritte 1 und 2 sind auf dem Zweig `script-process`
+  gebaut.
 
 ## Warum
 
@@ -70,13 +71,15 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
 - **P6 Das Ende.** Bei Frist oder Stopp beendet der Host die Prozessgruppe sofort (SIGKILL) und räumt sie ab. Stirbt die
   App, beendet ein zweiter Thread das Kind, auch wenn das Skript rechnet. Er achtet auf das Ende der Pipe **und** auf
   den Elternprozess, denn ein zugleich gestartetes Programm kann das andere Ende der Pipe geerbt haben (Axiomata-OS).
-- **P7 Speicher.** Die Grenze der Engine bleibt. Dazu misst der Host den Speicher des ganzen Kindes und beendet es
-  darüber, denn auch das Entfernen der TypeScript-Typen läuft dort. Selbst messen muss er, weil macOS die Grenze des
-  Systems nicht annimmt (geprüft: `setrlimit` mit `RLIMIT_AS` und `RLIMIT_DATA` scheitert, 600 MB kamen durch).
+- **P7 Speicher.** Die Grenze der Engine bleibt. Dazu misst der Host den Speicher des ganzen Kindes und beendet es, wenn
+  es 512 MB mehr nimmt, als die Engine darf, denn auch das Entfernen der TypeScript-Typen läuft dort. Selbst messen muss
+  er, weil macOS die Grenze des Systems nicht annimmt (geprüft: `setrlimit` mit `RLIMIT_AS` und `RLIMIT_DATA` scheitert,
+  600 MB kamen durch).
 - **P8 Die Schnittstelle bleibt.** `run(...)` behält Parameter und Ergebnis; neu ist nur der eine Aufruf in `main`. Der
   Weg im selben Prozess fällt weg, damit es nur einen gibt. An der Tokio-Runtime ändert sich nichts: Gelesen und
-  geschrieben wird auf eigenen Threads, `enable_time()` genügt weiter (Lirvel, 4). Die Abhilfen aus `aa0c071` bleiben im
-  Kind: Sie beenden die meisten Skripte sauber und mit Grund.
+  geschrieben wird auf eigenen Threads, `enable_time()` genügt weiter (Lirvel, 4). Die Abhilfen aus `aa0c071` und die
+  Längengrenze sind weggefallen: Der Host beendet das Kind, und den Grund nennt er selbst. Im Kind gibt es weder Frist
+  noch Stopp.
 
 ## Was sich für die Apps ändert
 
@@ -94,10 +97,9 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
 
 ## Tests
 
-- Die heutigen Tests laufen unverändert gegen den neuen Weg, im Debug- und im Release-Build. Das Test-Programm einer
-  Bibliothek hat kein eigenes `main`: Ein gebautes Hilfsprogramm bedient das Kind. Nennen kann es nur eine Funktion
-  hinter einem Cargo-Feature für Tests, nie eine Umgebungsvariable; in der ausgelieferten App gibt es sie nicht (Glut,
-  C; Lirvel, 3).
+- Die heutigen Tests laufen gegen den neuen Weg, im Debug- und im Release-Build. Das Test-Programm einer Bibliothek hat
+  kein eigenes `main`: Das Makro `serve_child_in_tests!` ruft `serve_child` darin vor dem `main` des Test-Rahmens auf.
+  So startet auch ein Test sich selbst, und niemand kann ein anderes Programm nennen (Glut, C; Lirvel, 3).
 - Jedes Skript aus der Tabelle oben und die aus dem Audit enden an der Frist und auf Stopp.
 - Ein Kind, das abstürzt, zu viel schickt, Unsinn schickt, mitten in einer Nachricht aufhört oder eine andere Fassung
   spricht: Das Skript endet mit Grund, der Host bleibt heil.
@@ -114,8 +116,8 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
 0. Probe, **erledigt am 2026-12-22**: Ein Rust-Programm sperrt sich mit `sandbox_init` und `(deny default)` selbst ein
    (4 bis 9 ms). Danach laufen JavaScript, TypeScript, `wait` und die Frist; Datei lesen und schreiben, TCP, Unix-Socket
    und Programmstart scheitern (Axiomata-OS, B).
-1. Nachrichten und Kind, noch ohne Sandbox; alle Tests grün. Audit.
-2. Sandbox auf dem Mac, Speichergrenze, Tests aus dem eingesperrten Kind. Audit.
+1. Nachrichten und Kind, gebaut am 2026-12-22 zusammen mit Schritt 2.
+2. Sandbox auf dem Mac, Speichergrenze, Tests aus dem eingesperrten Kind. Danach der Audit, dann `main`.
 3. Lirvel stellt um, in seiner Session. **Keine App benutzt den Stand nach Schritt 1**: Ohne Sandbox wäre ein
    übernommenes Kind so mächtig wie die App (Lirvel, 1). Die Schritte 1 und 2 liegen darum auf einem Zweig und kommen
    erst zusammen auf `main`.
@@ -136,7 +138,7 @@ Beim Bauen zu klären:
 
 - Der Mac-Aufruf für die Sandbox (`sandbox_init`) gilt seit Jahren als veraltet, geht aber noch (Schritt 0). Fällt er
   weg, laufen keine Skripte mehr, bis es einen anderen Weg gibt.
-- Ein abgestürztes Kind legt einen Absturzbericht beim Benutzer ab (nachgestellt mit `abort`). Das Kind soll die Signale
-  dafür selbst fangen und sich still beenden; ob das reicht, zeigt Schritt 1.
+- **Geklärt:** Ein abgestürztes Kind fängt die Signale selbst und beendet sich still; auch ein Stapelüberlauf legt
+  keinen Absturzbericht mehr ab.
 - Wird die App gerade ersetzt, wenn ein Skript startet, scheitert es mit klarer Meldung.
 - Ob eine App mit Fenster als Kind im Dock auftaucht, wenn `main` früh genug abzweigt. Erwartet: nein.

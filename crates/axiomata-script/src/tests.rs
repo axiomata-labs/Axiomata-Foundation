@@ -1,6 +1,11 @@
 use std::time::Duration;
 
+use serde_json::json;
+use tokio::sync::mpsc;
+
 use super::*;
+
+crate::serve_child_in_tests!();
 
 fn echo_catalog() -> Arc<Catalog> {
     Arc::new(Catalog::new(vec![ToolSpec {
@@ -177,95 +182,75 @@ async fn a_busy_loop_after_an_await_ends_at_the_deadline_too() {
     }
 }
 
-/// Runs `code` with 200 ms to live, on a thread of its own: a script that goes on would hold its thread, with every
-/// timer on it. `None` if it still runs long after.
-fn past_its_deadline(code: &'static str) -> Option<Ended> {
-    let (done, ended) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let ended = runtime.block_on(with(
-            Script::javascript(code),
-            Kept::default(),
-            Limits::default(),
-            Interrupt::until(Instant::now() + Duration::from_millis(200)),
-        ));
-        let _ = done.send(ended);
-    });
-    ended.recv_timeout(Duration::from_secs(20)).ok()
-}
+/// Scripts that no interrupt of the engine's ends: it is lost in a promise, or a loop in C never asks for it.
+const ENDLESS: [&str; 16] = [
+    "for (;;) {}",
+    "await null; for (;;) {}",
+    "for (;;) new Promise(() => { for (;;) {} });",
+    "queueMicrotask(() => { for (;;) new Promise(() => { for (;;) {} }); });",
+    "const t = { then() { for (;;) {} } }; const again = () => { Promise.resolve(t).catch(again); }; again();",
+    "const t = { then(done) { done(t); for (;;) {} } }; await t;",
+    "for (;;) new Promise((done) => done({ get then() { for (;;) {} } }));",
+    "const deep = () => { for (;;) { try { new Promise(deep); } catch {} } }; deep();",
+    "Error.prepareStackTrace = () => { for (;;) {} }; for (;;) { try { null.x } catch {} }",
+    "Error.stackTraceLimit = { valueOf() { for (;;) {} } }; for (;;) { try { null.x } catch {} }",
+    "let l = null; try { for (;;) l = [l]; } catch {} for (;;) { try { for (;;) {} } catch {} }",
+    "new Array(4294967295).reverse()",
+    "Array.prototype.join.call({ length: 2 ** 53 - 1 }, '')",
+    "Array.prototype.reverse.call({ length: 2 ** 53 - 1 });",
+    "[].concat({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true });",
+    "const a = 'x'.repeat(8e6) + 'y', b = 'x'.repeat(8e6) + 'z'; const t = { then() { for (;;) a === b; } }; \
+     for (let i = 0; i < 20000; i++) Promise.resolve(t); await null;",
+];
 
-#[test]
-fn a_script_that_swallows_the_interrupt_ends_all_the_same() {
-    // The engine turns an interrupt inside an executor or a `then` into a rejected promise.
-    for code in [
-        "text('a'); for (;;) new Promise(() => { for (;;) {} });",
-        "text('a'); const t = { then() { for (;;) {} } }; \
-         const again = () => { Promise.resolve(t).catch(again); }; again(); await new Promise(() => {});",
-        "text('a'); for (;;) new Promise((done) => done({ get then() { for (;;) {} } }));",
-        "text('a'); await null; for (;;) { try { new Promise(() => { for (;;) {} }); } catch {} }",
-        "text('a'); const deep = () => { for (;;) { try { new Promise(deep); } catch {} } }; deep();",
-        "text('a'); const again = async () => { for (;;) { try { await { then() { for (;;) {} } }; } catch {} } }; \
-         await Promise.all([again(), again(), again()]);",
-        "text('a'); function* endless() { for (;;) { try { yield new Promise(() => { for (;;) {} }); } catch {} } } \
-         for (const _ of endless()) {}",
-        // A chain of jobs, each queuing the next before it loops.
-        "text('a'); const t = { then(done) { done(t); for (;;) {} } }; await t;",
-        // The same with its memory full.
-        "text('a'); const held = []; try { for (;;) held.push(new Array(1000).fill(0)); } catch {} held.length -= 2; \
-         const t = { then(done) { done(t); for (;;) {} } }; await t;",
-        // What the engine calls while it makes an error.
-        "text('a'); try { Error.prepareStackTrace = () => { for (;;) {} }; } catch {} \
-         for (;;) { try { null.x } catch {} }",
-        "text('a'); try { Error.stackTraceLimit = { valueOf() { for (;;) {} } }; } catch {} \
-         for (;;) { try { null.x } catch {} }",
-    ] {
-        let ended = past_its_deadline(code).unwrap_or_else(|| panic!("runs on: {code}"));
-        assert_eq!(ended.ending, Ending::Interrupted, "{code}: {}", ended.text);
-        assert_eq!(
-            ended.text, "a\nScript interrupted: its time ran out.",
-            "{code}"
-        );
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_script_ends_at_its_deadline_and_at_a_stop() {
+    let mut scripts = tokio::task::JoinSet::new();
+    for code in ENDLESS {
+        for stopped in [false, true] {
+            scripts.spawn(async move {
+                let kept = Kept::default();
+                let started = Instant::now();
+                let wait = Duration::from_millis(300);
+                let interrupt = if stopped {
+                    soon()
+                } else {
+                    Interrupt::until(started + wait)
+                };
+                let stop = interrupt.stopper();
+                let stopping = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    stop.store(stopped, Ordering::SeqCst);
+                });
+                let script = Script::javascript(format!("store('k', 1); text('a'); {code}"));
+                let ended = with(script, Arc::clone(&kept), Limits::default(), interrupt).await;
+                stopping.abort();
+                let why = if stopped {
+                    "Script stopped."
+                } else {
+                    "Script interrupted: its time ran out."
+                };
+                assert_eq!(ended.ending, Ending::Interrupted, "{code}: {}", ended.text);
+                assert_eq!(ended.text, format!("a\n{why}"), "{code}");
+                assert!(kept.lock().unwrap().is_empty(), "{code}");
+                // The deadline moves on by the start alone; generous, as all of them start at once here.
+                assert!(started.elapsed() < Duration::from_secs(10), "{code}");
+            });
+        }
+    }
+    while let Some(ended) = scripts.join_next().await {
+        ended.unwrap();
     }
 }
 
-#[test]
-fn an_interrupted_script_that_returns_did_not_finish() {
-    let kept = Kept::default();
-    let interrupt = Interrupt::until(Instant::now() + Duration::from_millis(200));
-    let code = "store('k', 1); await null; new Promise(() => { for (;;) {} });";
-    let ended = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(with(
-            Script::javascript(code),
-            Arc::clone(&kept),
-            Limits::default(),
-            interrupt,
-        ));
-    assert_eq!(ended.ending, Ending::Interrupted, "{}", ended.text);
-    assert!(kept.lock().unwrap().is_empty());
-}
-
 #[tokio::test]
-async fn how_errors_are_made_is_not_the_scripts_to_change() {
-    // Before, the first line aborted the process when the script ended.
-    let ended = js(
-        r#"for (const value of [{}, 0]) { try { Error.stackTraceLimit = value; } catch {} }
-           for (const name of ["stackTraceLimit", "prepareStackTrace"]) {
-               try { Object.defineProperty(Error, name, { value: 1 }); text("changed"); } catch {}
-               try { delete Error[name]; text("deleted"); } catch {}
-               if (Object.getOwnPropertyDescriptor(Error, name).set) text("open");
-           }
-           class Own extends Error {}
-           try { Own.stackTraceLimit = {}; } catch {}
-           return [Error.stackTraceLimit, typeof Error.prepareStackTrace, new Own("x").message].join(" ");"#,
-    )
-    .await;
-    assert_eq!(ended.text, "10 undefined x");
+async fn what_the_engine_leaks_is_no_crash_at_the_end() {
+    // Setting it leaks the value before, over which the engine aborts when it is taken apart.
+    let ended = js("Error.stackTraceLimit = {}; Error.stackTraceLimit = 0; return 'done'").await;
+    assert_eq!(
+        (ended.ending, ended.text.as_str()),
+        (Ending::Returned, "done")
+    );
 }
 
 #[tokio::test]
@@ -705,7 +690,7 @@ async fn whatever_is_thrown_reads_as_an_error_with_the_scripts_own_line() {
 async fn store_says_plainly_why_it_refused() {
     let ended = js(&format!(
         "try {{ store('k', 'x'.repeat({})) }} catch (e) {{ return e.message }}",
-        MAX_STORED_VALUE_CHARS + 1
+        store::MAX_VALUE_CHARS + 1
     ))
     .await;
     assert_eq!(ended.text, "store: the value is too large");
@@ -736,24 +721,6 @@ fn an_empty_fence_is_no_code_and_the_language_keeps_its_spelling() {
     assert_eq!(
         Script::from_arguments(&json!({"code": "x", "language": "Python"})),
         Err(ArgumentsError::Language("Python".into()))
-    );
-}
-
-#[tokio::test]
-async fn huge_array_likes_are_refused_before_a_native_loop_holds_the_thread() {
-    let started = Instant::now();
-    for code in [
-        "const a = new Array(4294967295); try { a.reverse() } catch (e) { return e.name }",
-        "try { Array.prototype.join.call({length: 2 ** 53 - 1}, '') } catch (e) { return e.name }",
-        "const a = new Array(4294967295); try { a.forEach(() => {}) } catch (e) { return e.name }",
-        "try { Array.from({length: 2 ** 32}) } catch (e) { return e.name }",
-    ] {
-        assert_eq!(js(code).await.text, "RangeError", "{code}");
-    }
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(
-        js("return [3, 1, 2].sort().reverse().join('')").await.text,
-        "321"
     );
 }
 
@@ -814,33 +781,4 @@ async fn a_request_knows_when_its_script_was_stopped() {
     stop.store(true, Ordering::SeqCst);
     assert!(request.is_cancelled());
     assert_eq!(running.await.unwrap().ending, Ending::Interrupted);
-}
-
-#[test]
-fn an_interrupt_with_the_memory_full_is_not_the_scripts_to_catch() {
-    let (done, ended) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let limits = Limits {
-            memory_bytes: 4 * 1024 * 1024,
-            ..Limits::default()
-        };
-        let code = "let l = null; try { for (;;) l = { l }; } catch {} try { for (;;) l = [l]; } catch {} \
-                    for (;;) { try { for (;;) {} } catch {} }";
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let interrupt = Interrupt::until(Instant::now() + Duration::from_secs(1));
-        let ended = runtime.block_on(with(
-            Script::javascript(code),
-            Kept::default(),
-            limits,
-            interrupt,
-        ));
-        let _ = done.send(ended.ending);
-    });
-    assert_eq!(
-        ended.recv_timeout(Duration::from_secs(20)),
-        Ok(Ending::Interrupted)
-    );
 }
