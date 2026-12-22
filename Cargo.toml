@@ -30,7 +30,7 @@ base64 = "0.22"
 # the root's directory fd with `O_NOFOLLOW`, so a directory swapped for a
 # symlink between the guard's check and the action cannot redirect it (the
 # TOCTOU the ED0.1 security audit found). Safe wrappers — no own `unsafe`.
-# Already in the tree transitively; `fs` is the only module needed.
+# Already in the tree transitively; `fs` is what every user needs, a crate that needs more adds it.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 # File-change events for `axiomata-files`' watcher (editor plan E5) —
 # FSEvents on macOS. What an event *means* (modified/deleted/created, judged

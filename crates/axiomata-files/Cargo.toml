@@ -12,7 +12,8 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 base64.workspace = true
-rustix.workspace = true
+# `process`: a language server is ended with the process group it leads.
+rustix = { workspace = true, features = ["process"] }
 notify.workspace = true
 ignore.workspace = true
 regex.workspace = true

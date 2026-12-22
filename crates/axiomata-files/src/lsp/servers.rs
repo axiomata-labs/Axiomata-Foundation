@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::group::Group;
+
 /// A server the table knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSpec {
@@ -352,31 +354,25 @@ fn ask(search: &[PathBuf], program: &str, args: &[&str]) -> Vec<PathBuf> {
     };
     let mut command = std::process::Command::new(program);
     crate::toolenv::apply(&mut command, search);
-    let Ok(mut child) = command
+    command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
+        .stderr(std::process::Stdio::null());
+    let Ok(mut asked) = Group::spawn(&mut command) else {
         return Vec::new();
     };
     let deadline = std::time::Instant::now() + ASK_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Vec::new();
-            }
-        }
+    while !asked.has_exited() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let stdout = asked.take_stdout();
+    // Its group ends with it: what it left running there would keep its output open, and the read below waiting.
+    if !asked.end().is_ok_and(|status| status.success()) {
+        return Vec::new();
     }
     let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
+    if let Some(mut stdout) = stdout {
         let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
     }
     out.lines()
@@ -548,6 +544,25 @@ mod tests {
         assert!(roots.contains(&home.join(".cargo/registry/src")));
         assert!(roots.iter().all(|r| !home.starts_with(r)), "{roots:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_toolchain_is_asked_without_waiting_for_what_it_leaves_running() {
+        let (scratch, dir) = bin_dir("asked", &[]);
+        let sysroot = scratch.join("sysroot");
+        std::fs::create_dir_all(&sysroot).unwrap();
+        let rustc = dir.join("rustc");
+        // What it leaves running holds its output open.
+        std::fs::write(
+            &rustc,
+            format!("#!/bin/sh\n/bin/sleep 20 &\necho '{}'\n", sysroot.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let roots = toolchain_roots("rust-analyzer", Path::new("/nonexistent/ra"), &[dir], None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(roots, vec![sysroot.canonicalize().unwrap()]);
     }
 
     #[test]

@@ -62,6 +62,9 @@
 //! hears it exited once its output ends (the editor's clients then start a
 //! fresh one).
 //!
+//! A server leads a process group of its own and ends with whatever is still in
+//! it: often it is a wrapper around the real one.
+//!
 //! No call waits for a server to read. A message is checked and queued in one
 //! step, so messages go out in the order they were sent, and a thread per server
 //! writes them. A server that reads nothing fills only its own queue: the next
@@ -86,6 +89,7 @@
 //! would refuse a second `initialize`.
 
 pub mod framing;
+mod group;
 pub mod servers;
 
 /// What the tests of this module and its parts share.
@@ -119,7 +123,8 @@ mod scratch {
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread;
@@ -130,6 +135,7 @@ use serde::Serialize;
 use crate::error::FilesError;
 use crate::file::{LARGE_FILE_BYTES, TextFile, Version, text_from_bytes};
 use crate::root::Root;
+use group::Group;
 use rustix::fs::{FileType, Mode, OFlags};
 use servers::{Overrides, Resolution};
 use std::io::Read as _;
@@ -294,6 +300,9 @@ const MAX_OFFERS: usize = 256;
 
 /// Most servers running at once.
 pub const MAX_SERVERS: usize = 8;
+/// Most starts under way at once. They run one after the other, each on a thread of the app's, so a page asking for
+/// more and more would take them all; the editor asks once per server and root.
+const MAX_STARTING: usize = 32;
 /// Shortest time between two starts of one server by different pages.
 pub const RESTART_MIN: Duration = Duration::from_secs(2);
 
@@ -332,7 +341,8 @@ struct Server {
     page: String,
     /// The root it serves: every document the page names must be one of its files.
     root: Arc<Root>,
-    child: Child,
+    /// Its process, and what that started.
+    process: Group,
     /// What goes to its stdin, written in order by a thread of its own ([`write_queue`]): queueing never waits.
     queue: Sender<Vec<u8>>,
     /// How far that thread is behind.
@@ -453,6 +463,8 @@ pub struct LspHost {
     /// Held through a whole start, so that starts follow each other while `inner` stays free for every other call:
     /// a start asks a toolchain where it lives, which can take seconds. Taken before `inner`, never after.
     starting: Mutex<()>,
+    /// How many starts hold `starting` or wait for it, at most [`MAX_STARTING`].
+    starts: AtomicUsize,
     overrides_file: PathBuf,
     search: Vec<PathBuf>,
     idle_limit: Duration,
@@ -484,6 +496,7 @@ impl LspHost {
         Self {
             inner,
             starting: Mutex::new(()),
+            starts: AtomicUsize::new(0),
             overrides_file,
             search,
             idle_limit,
@@ -497,8 +510,9 @@ impl LspHost {
     /// # Errors
     ///
     /// [`FilesError::Refused`] if the override file cannot be read or parsed, another page restarts the server
-    /// within [`RESTART_MIN`] of its last start, [`MAX_SERVERS`] already run, or the host was shut down
-    /// ([`LspHost::shutdown`]); [`FilesError::Io`] when the program or a thread that serves it cannot be started.
+    /// within [`RESTART_MIN`] of its last start, [`MAX_SERVERS`] already run, too many starts wait for their turn, or
+    /// the host was shut down ([`LspHost::shutdown`]); [`FilesError::Io`] when the program or a thread that serves it
+    /// cannot be started.
     ///
     /// # Panics
     ///
@@ -539,6 +553,15 @@ impl LspHost {
             }
         };
         let key = (root_id.to_string(), server);
+        if let Some(running) = lock(&self.inner).started(&key, page) {
+            return Ok(running);
+        }
+        let Some(_counted) = Counted::up_to(MAX_STARTING, &self.starts) else {
+            return Err(FilesError::Refused {
+                path: root.path().to_path_buf(),
+                reason: "too many language servers are being started".into(),
+            });
+        };
         let _starting = self
             .starting
             .lock()
@@ -547,16 +570,9 @@ impl LspHost {
         if inner.closed {
             return Err(shut_down(root));
         }
-        if let Some((handle, running)) = inner
-            .servers
-            .iter()
-            .find(|(_, s)| s.key == key && s.page == page)
-        {
-            return Ok(Started::Running {
-                handle: *handle,
-                server: server.to_string(),
-                root_path: running.root.path().to_path_buf(),
-            });
+        // Again: another start of the page's may have come first.
+        if let Some(running) = inner.started(&key, page) {
+            return Ok(running);
         }
         let restarting = inner.servers.values().any(|s| s.key == key);
         if restarting
@@ -595,26 +611,24 @@ impl LspHost {
         if lock(&self.inner).closed {
             return Err(shut_down(root));
         }
-        let mut child = command
+        command
             .args(&args)
             .current_dir(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Servers log freely to stderr; nobody reads it, so it must not
             // fill a pipe and block them.
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|source| FilesError::Io {
-                path: program.clone(),
-                source,
-            })?;
-        let stdin = child.stdin.take().expect("stdin was piped");
-        let stdout = child.stdout.take().expect("stdout was piped");
+            .stderr(Stdio::null());
+        let mut process = Group::spawn(&mut command).map_err(|source| FilesError::Io {
+            path: program.clone(),
+            source,
+        })?;
+        let stdin = process.take_stdin().expect("stdin was piped");
+        let stdout = process.take_stdout().expect("stdout was piped");
         let mut inner = lock(&self.inner);
         if inner.closed {
             drop(inner);
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = process.end();
             return Err(shut_down(root));
         }
         inner.next += 1;
@@ -635,8 +649,7 @@ impl LspHost {
             });
         if let Err(source) = threads {
             drop(inner);
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = process.end();
             return Err(FilesError::Io {
                 path: program,
                 source,
@@ -649,7 +662,7 @@ impl LspHost {
                 key,
                 page: page.to_string(),
                 root: Arc::new(root.clone()),
-                child,
+                process,
                 queue,
                 backlog,
                 open: 0,
@@ -1631,7 +1644,39 @@ enum End {
     Killed,
 }
 
+/// One of a limited number, counted until it is dropped.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    /// Counts one more in `count`, unless `limit` are counted already.
+    fn up_to(limit: usize, count: &'a AtomicUsize) -> Option<Self> {
+        let before = count.fetch_add(1, Ordering::Relaxed);
+        // Counted first: one too many gives its place back as it is dropped.
+        let counted = Self(count);
+        (before < limit).then_some(counted)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Inner {
+    /// The server `page` already runs for `key`, as [`LspHost::start`] answers it.
+    fn started(&self, key: &(String, &'static str), page: &str) -> Option<Started> {
+        let (handle, server) = self
+            .servers
+            .iter()
+            .find(|(_, s)| s.key == *key && s.page == page)?;
+        Some(Started::Running {
+            handle: *handle,
+            server: key.1.to_string(),
+            root_path: server.root.path().to_path_buf(),
+        })
+    }
+
     /// Forgets a server and ends it. Its output then ends, and the page hears it exited.
     ///
     /// Waits for nothing, as the host's lock is held: the request to exit is queued like any message, and a thread
@@ -1653,44 +1698,41 @@ impl Inner {
             End::Killed => Duration::ZERO,
         };
         self.reapers.retain(|reaper| !reaper.is_finished());
-        self.reapers.extend(reap(server.child, grace));
+        self.reapers.extend(reap(server.process, grace));
         // The queue is dropped here: its writer writes what is left and closes the pipe.
     }
 }
 
-/// Waits aside until `child` has exited, and kills it once `grace` is over. `None` without a thread to spare: it is
-/// killed at once then, and stays a zombie until the app ends, as waiting here could hold up every server.
-fn reap(mut child: Child, grace: Duration) -> Option<thread::JoinHandle<()>> {
+/// Waits aside until `process` has exited, or `grace` is over, and kills what is left of it and its group then. `None`
+/// without a thread to spare: it is killed at once, and stays a zombie until the app ends, as waiting here could hold
+/// up every server.
+fn reap(mut process: Group, grace: Duration) -> Option<thread::JoinHandle<()>> {
     if grace.is_zero() {
-        let _ = child.kill();
+        process.kill();
     }
-    // The child goes to the thread once that runs: a thread that cannot start would drop it, still running.
-    let (give, take) = mpsc::channel::<Child>();
+    // It goes to the thread once that runs: a thread that cannot start would drop it, still running.
+    let (give, take) = mpsc::channel::<Group>();
     let reaper = thread::Builder::new()
         .name("lsp-reaper".into())
         .spawn(move || {
-            let Ok(mut child) = take.recv() else {
+            let Ok(process) = take.recv() else {
                 return;
             };
             let deadline = Instant::now() + grace;
-            while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
+            while !process.has_exited() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = process.end();
         });
     let unsent = match reaper {
-        Ok(reaper) => match give.send(child) {
+        Ok(reaper) => match give.send(process) {
             Ok(()) => return Some(reaper),
             Err(unsent) => unsent.0,
         },
-        Err(_) => child,
+        Err(_) => process,
     };
-    let mut child = unsent;
-    let _ = child.kill();
+    let mut process = unsent;
+    process.kill();
     None
 }
 
@@ -2512,7 +2554,7 @@ while True:
         else {
             panic!()
         };
-        let pid = lock(&host.inner).servers[&handle].child.id();
+        let pid = lock(&host.inner).servers[&handle].process.id();
         (dir, host, handle, rx, pid, root)
     }
 
@@ -2786,6 +2828,90 @@ while True:
             );
             assert!(lock(&host.inner).servers.is_empty());
         });
+    }
+
+    /// Waits until `pid` is gone: one that is no child of ours is reaped by the system, in its own time.
+    fn goes(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        !alive(pid)
+    }
+
+    #[test]
+    fn a_server_ends_with_everything_it_started() {
+        // A wrapper that exits when asked, and one that only a kill ends; what either started goes on by itself, and
+        // holds the output open, so the page would never hear the end.
+        for (name, wrapper) in [("exits", "exec /bin/cat >/dev/null"), ("stays", "wait")] {
+            for how in [End::Asked, End::Killed] {
+                let script = format!(
+                    "#!/bin/sh\n/bin/sleep 60 &\necho $! > pid.new\n/bin/mv pid.new pid\n{wrapper}\n"
+                );
+                let (_dir, host, handle, rx, pid, root) =
+                    running(&format!("group-{name}-{how:?}"), &script);
+                let written = root.path().join("pid");
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !written.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let started: u32 = std::fs::read_to_string(&written)
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                assert!(alive(started), "{name} {how:?}");
+                lock(&host.inner).end(handle, how);
+                host.shutdown();
+                assert!(goes(pid), "{name} {how:?}");
+                assert!(goes(started), "{name} {how:?}");
+                assert!(hears_exited(&rx), "{name} {how:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_takes_only_so_many_starts_at_once() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (_dir, host, handle, _rx, _, root) = running("starts", ECHO_SERVER);
+        let start = |id: &str, page: &str| host.start(id, &root, "rust", page, channel().0);
+        thread::scope(|scope| {
+            // A start that takes its time.
+            let slow = host.starting.lock().unwrap();
+            let waiting: Vec<_> = (0..MAX_STARTING)
+                .map(|n| scope.spawn(move || start(&format!("project:{}", n + 2), "page-a")))
+                .collect();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while host.starts.load(Ordering::Relaxed) < MAX_STARTING && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let one_more = scope.spawn(|| start("project:99", "page-a"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !one_more.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let refused_at_once = one_more.is_finished();
+            // One that runs already is no start: it is given at once.
+            assert!(matches!(
+                start("project:1", "page-a"),
+                Ok(Started::Running { handle: given, .. }) if given == handle
+            ));
+            // Nothing needs to start for this test: those waiting are refused.
+            lock(&host.inner).closed = true;
+            drop(slow);
+            assert!(refused_at_once);
+            assert!(one_more.join().unwrap().is_err());
+            for start in waiting {
+                assert!(start.join().unwrap().is_err());
+            }
+        });
+        assert_eq!(
+            host.starts.load(Ordering::Relaxed),
+            0,
+            "each gave its place back"
+        );
     }
 
     #[test]
