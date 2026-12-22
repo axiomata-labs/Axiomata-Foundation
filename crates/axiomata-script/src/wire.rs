@@ -9,6 +9,8 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::catalog::ToolSpec;
+
 /// The protocol's mark, made from this file: an app running since before its update starts the new program as the
 /// script's process, and the two may understand each other or not. Nobody has to remember to raise a number.
 pub(crate) const PROTOCOL: u64 = mark(include_bytes!("wire.rs"));
@@ -50,6 +52,26 @@ pub(crate) struct Tool {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+}
+
+impl From<&ToolSpec> for Tool {
+    fn from(spec: &ToolSpec) -> Self {
+        Self {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            parameters: spec.parameters.clone(),
+        }
+    }
+}
+
+impl From<Tool> for ToolSpec {
+    fn from(tool: Tool) -> Self {
+        Self {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+        }
+    }
 }
 
 /// From the host.

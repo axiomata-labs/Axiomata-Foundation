@@ -31,3 +31,7 @@ missing_panics_doc = "warn"
 [[test]]
 name = "app"
 harness = false
+
+[[test]]
+name = "async_main"
+harness = false

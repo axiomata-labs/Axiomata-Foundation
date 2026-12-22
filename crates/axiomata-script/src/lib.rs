@@ -20,12 +20,14 @@
 //! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes,
 //!   or when it waits for nothing — a promise no call and no wait will ever settle.
 //!
-//! **An app calls [`serve_child`] first thing in `main`**, before a window, a log or a thread: without it [`run`] runs
-//! nothing. A test program has no `main` of its own; [`serve_child_in_tests`] is for that.
+//! **An app calls [`serve_child`] first thing in `main`**, before a window, a log, a thread or an async runtime:
+//! without it [`run`] runs nothing. A test program has no `main` of its own; [`serve_child_in_tests`] is for that.
 //!
 //! [`run`] needs a tokio runtime with its timer. The host answers its [`Request`]s off the task that runs it (another
 //! task or thread): a tool that blocks it would hold up the deadline and the stop. How many scripts run at once is the
-//! host's to decide: each is a process with up to [`Limits::memory_bytes`] for its JavaScript.
+//! host's to decide: each is a process with up to [`Limits::memory_bytes`] for its JavaScript, and it is ended only
+//! once it takes 512 MB more than that. [`run`] can outlast its deadline by [`MAX_START`], the longest a process may
+//! take to start.
 //!
 //! TypeScript is parsed as a module and then run inside a function: `namespace` is not supported.
 
@@ -33,6 +35,9 @@ mod catalog;
 mod child;
 mod engine;
 mod host;
+mod link;
+mod output;
+mod platform;
 mod store;
 mod typescript;
 mod wire;
@@ -46,10 +51,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, oneshot};
 
 pub use catalog::{Catalog, ToolSpec, declarations};
-pub use host::{Unavailable, available, run, serve_child};
-
-/// The line that stands for output dropped once the buffer is full.
-const DROPPED: &str = "[… more output dropped: the script printed too much]";
+pub use host::{MAX_START, Unavailable, available, run, serve_child};
 
 /// The language a script is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,6 +162,7 @@ pub struct Limits {
     /// The memory its JavaScript runtime may take, in bytes.
     pub memory_bytes: usize,
     /// Tool calls it may make; past them a call is refused, the script goes on.
+    /// More than 1024 count as 1024.
     pub max_calls: usize,
     /// Characters of its output the host gets; beyond them head and tail stay, with one line between that says how
     /// much was left out, and [`Ended::cut`] says so.
@@ -346,60 +349,6 @@ impl Ended {
     }
 }
 
-/// How much of a script's output is kept until it ends, in characters: the host gets less anyway, and a loop printing
-/// for ever must not fill the memory.
-fn buffered(max_output_chars: usize) -> usize {
-    max_output_chars.saturating_mul(10)
-}
-
-/// Why a call with too large arguments is refused.
-fn too_large(max_argument_bytes: usize) -> String {
-    format!("the arguments are larger than {max_argument_bytes} bytes")
-}
-
-/// What a script printed so far, in characters, a newline for each line. Both sides count: the script's process so as
-/// not to send what is dropped anyway, the host because it trusts no process.
-#[derive(Default)]
-struct Printed {
-    chars: usize,
-    dropped: bool,
-}
-
-impl Printed {
-    /// `line` while all stay within `max` characters, then once [`DROPPED`] for the rest until a line fits again.
-    fn keep(&mut self, line: String, max: usize) -> Option<String> {
-        let size = line.chars().count() + 1;
-        if self.chars + size <= max {
-            self.chars += size;
-            self.dropped = false;
-            Some(line)
-        } else if self.dropped {
-            None
-        } else {
-            self.dropped = true;
-            Some(DROPPED.to_owned())
-        }
-    }
-}
-
-/// The output within `max` characters: whole when it fits; else two thirds head, one third tail and a line between
-/// that says how much was left out.
-fn bounded(text: String, max: usize) -> (String, bool) {
-    let length = text.chars().count();
-    if length <= max {
-        return (text, false);
-    }
-    let head = max * 2 / 3;
-    let tail = max - head;
-    let left_out = length - head - tail;
-    let first: String = text.chars().take(head).collect();
-    let last: String = text.chars().skip(length - tail).collect();
-    (
-        format!("{first}\n[… {left_out} characters left out …]\n{last}"),
-        true,
-    )
-}
-
 /// Lets a test program run scripts: once per crate whose tests do, in a `#[cfg(test)]` module.
 ///
 /// A test program is started again for each script as an app is, but its `main` belongs to the test harness. This puts
@@ -424,7 +373,9 @@ macro_rules! serve_child_in_tests {
     };
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod process_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

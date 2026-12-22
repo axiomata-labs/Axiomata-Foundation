@@ -4,20 +4,9 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::test_support::{echo_catalog, soon};
 
 crate::serve_child_in_tests!();
-
-fn echo_catalog() -> Arc<Catalog> {
-    Arc::new(Catalog::new(vec![ToolSpec {
-        name: "echo".into(),
-        description: "Echoes text. More words.".into(),
-        parameters: json!({"type": "object", "properties": {"text": {"type": "string"}}}),
-    }]))
-}
-
-fn soon() -> Interrupt {
-    Interrupt::until(Instant::now() + Duration::from_secs(30))
-}
 
 /// Answers `echo` as a host would and refuses every other tool.
 fn echo_host() -> (mpsc::Sender<Request>, tokio::task::JoinHandle<()>) {
@@ -150,43 +139,11 @@ async fn store_keeps_values_only_from_scripts_that_succeed() {
     );
 }
 
-#[tokio::test]
-async fn a_busy_loop_ends_at_the_deadline() {
-    let deadline = Interrupt::until(Instant::now() + Duration::from_millis(200));
-    let ended = with(
-        Script::javascript("text('a'); while (true) {}"),
-        Kept::default(),
-        Limits::default(),
-        deadline,
-    )
-    .await;
-    assert_eq!(ended.ending, Ending::Interrupted, "{}", ended.text);
-    assert_eq!(ended.text, "a\nScript interrupted: its time ran out.");
-}
-
-#[tokio::test]
-async fn a_busy_loop_after_an_await_ends_at_the_deadline_too() {
-    // There it runs in a job, and the job is what fails.
-    for code in [
-        "text('a'); await null; while (true) {}",
-        "text('a'); await tools.echo({text: 'x'}); try { while (true) {} } finally { text('never'); }",
-    ] {
-        let ended = with(
-            Script::javascript(code),
-            Kept::default(),
-            Limits::default(),
-            Interrupt::until(Instant::now() + Duration::from_millis(200)),
-        )
-        .await;
-        assert_eq!(ended.ending, Ending::Interrupted, "{code}");
-        assert_eq!(ended.text, "a\nScript interrupted: its time ran out.");
-    }
-}
-
 /// Scripts that no interrupt of the engine's ends: it is lost in a promise, or a loop in C never asks for it.
-const ENDLESS: [&str; 16] = [
+const ENDLESS: [&str; 17] = [
     "for (;;) {}",
     "await null; for (;;) {}",
+    "await tools.echo({ text: 'x' }); try { for (;;) {} } finally { text('never'); }",
     "for (;;) new Promise(() => { for (;;) {} });",
     "queueMicrotask(() => { for (;;) new Promise(() => { for (;;) {} }); });",
     "const t = { then() { for (;;) {} } }; const again = () => { Promise.resolve(t).catch(again); }; again();",
@@ -613,23 +570,10 @@ async fn js_with_kept(code: &str, kept: &Kept) -> Ended {
     .await
 }
 
-#[test]
-fn deep_recursion_is_an_error_in_the_script_on_a_small_thread() {
-    // A thread of 1 MiB, the least the crate asks for: the recursion ends inside QuickJS.
-    let ended = std::thread::Builder::new()
-        .stack_size(1024 * 1024)
-        .spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .unwrap()
-                .block_on(js(
-                    "function f() { return f() + 1 }; try { f() } catch (e) { return e.name }",
-                ))
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+#[tokio::test]
+async fn deep_recursion_is_an_error_in_the_script() {
+    let ended =
+        js("function f() { return f() + 1 }; try { f() } catch (e) { return e.name }").await;
     assert_eq!(ended.text, "RangeError");
 }
 

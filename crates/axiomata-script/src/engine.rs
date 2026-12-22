@@ -16,10 +16,11 @@ use rquickjs::{
 use serde_json::json;
 
 use crate::catalog::{Catalog, ToolSpec};
-use crate::child::Host;
+use crate::link::Link;
+use crate::output::{Printed, bounded, buffered, too_large};
 use crate::store::Store;
+use crate::typescript;
 use crate::wire::{End, FromScript, MAX_NAME_CHARS, MAX_WAITS, Start};
-use crate::{Printed, bounded, buffered, typescript};
 
 /// How often the watch looks whether a script waits for nothing.
 const TICK: Duration = Duration::from_millis(50);
@@ -144,7 +145,7 @@ const PRELUDE: &str = r#"
 "#;
 
 /// Runs the script of `start`; what it prints and asks for goes to `host`.
-pub(crate) async fn run(start: Start, host: Arc<Host>) -> End {
+pub(crate) async fn run(start: Start, host: Arc<Link>) -> End {
     let activity = Arc::new(Activity::default());
     let most = buffered(start.max_output_chars);
     tokio::select! {
@@ -167,7 +168,7 @@ type Finished = (Option<String>, HashMap<String, String>);
 /// Runs the script to its end, or says why it could not: with the line the model reads.
 async fn finish(
     start: Start,
-    host: Arc<Host>,
+    host: Arc<Link>,
     activity: Arc<Activity>,
 ) -> Result<Finished, String> {
     let could_not =
@@ -195,17 +196,7 @@ async fn finish(
         .map_err(could_not)?;
     let store = Arc::new(Mutex::new(Store::new(start.kept)));
     let globals = Globals {
-        catalog: Catalog::new(
-            start
-                .tools
-                .into_iter()
-                .map(|tool| ToolSpec {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters,
-                })
-                .collect(),
-        ),
+        catalog: Catalog::new(start.tools.into_iter().map(ToolSpec::from).collect()),
         store: Arc::clone(&store),
         host,
         activity,
@@ -277,7 +268,7 @@ fn said(error: CaughtError<'_>) -> String {
 struct Globals {
     catalog: Catalog,
     store: Arc<Mutex<Store>>,
-    host: Arc<Host>,
+    host: Arc<Link>,
     activity: Arc<Activity>,
     max_calls: usize,
     max_buffered: usize,
@@ -302,24 +293,25 @@ async fn evaluate<'js>(
     Ok(Some(text))
 }
 
-/// The Rust side of the globals — emit, call, wait, search, describe, names, store, load — then the prelude.
-fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
-    let Globals {
-        catalog,
-        store,
-        host,
-        activity,
-        max_calls,
-        max_buffered,
-        max_argument_bytes,
-        max_wait_secs,
-    } = reached;
+/// The Rust side of the globals, then the prelude that takes it off them.
+fn install(ctx: &Ctx<'_>, reached: Globals) -> rquickjs::Result<()> {
     let globals = ctx.globals();
-    globals.set("__max_calls", max_calls)?;
+    globals.set("__max_calls", reached.max_calls)?;
     globals.set("__max_waits", MAX_WAITS)?;
-    let catalog = Arc::new(catalog);
-    let printing = Arc::clone(&activity);
-    let printer = Arc::clone(&host);
+    install_output(ctx, &reached)?;
+    install_call(ctx, &reached)?;
+    install_wait(ctx, &reached)?;
+    install_catalog(ctx, reached.catalog)?;
+    install_store(ctx, reached.store)?;
+    ctx.eval::<(), _>(PRELUDE)
+}
+
+/// What the script prints.
+fn install_output<'js>(ctx: &Ctx<'js>, reached: &Globals) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let max_buffered = reached.max_buffered;
+    let printing = Arc::clone(&reached.activity);
+    let printer = Arc::clone(&reached.host);
     let printed = Mutex::new(Printed::default());
     globals.set(
         "__emit",
@@ -333,9 +325,15 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
                 printer.tell(&FromScript::Line(line));
             }
         })?,
-    )?;
-    let calling = Arc::clone(&activity);
-    let caller = Arc::clone(&host);
+    )
+}
+
+/// Its calls of the host's tools.
+fn install_call<'js>(ctx: &Ctx<'js>, reached: &Globals) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let max_argument_bytes = reached.max_argument_bytes;
+    let calling = Arc::clone(&reached.activity);
+    let caller = Arc::clone(&reached.host);
     globals.set(
         "__call",
         Function::new(
@@ -347,7 +345,7 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
                 async move {
                     // The host checks it again; here only what would be too much to send.
                     let answer = if arguments.len() > max_argument_bytes {
-                        Err(crate::too_large(max_argument_bytes))
+                        Err(too_large(max_argument_bytes))
                     } else {
                         let _open = Open::new(&activity);
                         let name = name.chars().take(MAX_NAME_CHARS + 1).collect();
@@ -361,15 +359,23 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
                 }
             }),
         )?,
-    )?;
+    )
+}
+
+/// Its waits.
+fn install_wait<'js>(ctx: &Ctx<'js>, reached: &Globals) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let max_wait_secs = reached.max_wait_secs;
+    let waiting = Arc::clone(&reached.activity);
+    let waiter = Arc::clone(&reached.host);
     globals.set(
         "__wait",
         Function::new(
             ctx.clone(),
             // `[true, woken]` when it waited — `woken` when the host cut it short — or `[false, why]`.
             Async(move |seconds: f64| {
-                let activity = Arc::clone(&activity);
-                let host = Arc::clone(&host);
+                let activity = Arc::clone(&waiting);
+                let host = Arc::clone(&waiter);
                 async move {
                     if !seconds.is_finite() || seconds < 0.0 {
                         return Ok::<String, rquickjs::Error>(
@@ -386,7 +392,13 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
                 }
             }),
         )?,
-    )?;
+    )
+}
+
+/// What it can learn of the tools.
+fn install_catalog<'js>(ctx: &Ctx<'js>, catalog: Catalog) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let catalog = Arc::new(catalog);
     let search = Arc::clone(&catalog);
     globals.set(
         "__search",
@@ -404,7 +416,12 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
     globals.set(
         "__names",
         Function::new(ctx.clone(), move || catalog.names().to_string())?,
-    )?;
+    )
+}
+
+/// The values it keeps.
+fn install_store<'js>(ctx: &Ctx<'js>, store: Arc<Mutex<Store>>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
     let writing = Arc::clone(&store);
     globals.set(
         "__store",
@@ -421,6 +438,5 @@ fn install<'js>(ctx: &Ctx<'js>, reached: Globals) -> rquickjs::Result<()> {
         Function::new(ctx.clone(), move |key: String| -> Option<String> {
             store.lock().unwrap_or_else(|p| p.into_inner()).load(&key)
         })?,
-    )?;
-    ctx.eval::<(), _>(PRELUDE)
+    )
 }

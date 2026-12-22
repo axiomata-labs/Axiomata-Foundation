@@ -68,9 +68,10 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
   Glut kommen, die Erlaubnisliste ist neu (Glut, B). **Gelingt das Einsperren nicht, läuft das Skript nicht**, und die
   Meldung nennt den Grund. Das trifft auch eine App, die auf dem Mac selbst schon in einer Sandbox läuft: Dort scheitert
   eine zweite (Glut, A).
-- **P6 Das Ende.** Bei Frist oder Stopp beendet der Host die Prozessgruppe sofort (SIGKILL) und räumt sie ab. Stirbt die
-  App, beendet ein zweiter Thread das Kind, auch wenn das Skript rechnet. Er achtet auf das Ende der Pipe **und** auf
-  den Elternprozess, denn ein zugleich gestartetes Programm kann das andere Ende der Pipe geerbt haben (Axiomata-OS).
+- **P6 Das Ende.** Bei Frist oder Stopp beendet der Host den Prozess sofort (SIGKILL) und räumt ihn ab. Eine Gruppe
+  braucht es nicht, denn das Kind kann keinen Prozess starten; das muss auch der Linux-Filter verbieten. Stirbt die App,
+  beendet ein zweiter Thread das Kind, auch wenn das Skript rechnet. Er achtet auf das Ende der Pipe **und** auf den
+  Elternprozess, denn ein zugleich gestartetes Programm kann das andere Ende der Pipe geerbt haben (Axiomata-OS).
 - **P7 Speicher.** Die Grenze der Engine bleibt. Dazu misst der Host den Speicher des ganzen Kindes und beendet es, wenn
   es 512 MB mehr nimmt, als die Engine darf, denn auch das Entfernen der TypeScript-Typen läuft dort. Selbst messen muss
   er, weil macOS die Grenze des Systems nicht annimmt (geprüft: `setrlimit` mit `RLIMIT_AS` und `RLIMIT_DATA` scheitert,
@@ -121,7 +122,9 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
 3. Lirvel stellt um, in seiner Session. **Keine App benutzt den Stand nach Schritt 1**: Ohne Sandbox wäre ein
    übernommenes Kind so mächtig wie die App (Lirvel, 1). Die Schritte 1 und 2 liegen darum auf einem Zweig und kommen
    erst zusammen auf `main`.
-4. Linux, bevor Glut umzieht. Dann Glut, in seiner Session.
+4. Linux, bevor Glut umzieht. Dann Glut, in seiner Session. Alles Systemabhängige liegt in `platform/`: Eine Datei
+   `linux.rs` muss alles davon haben, auch die Speichergrenze, sonst baut die Kiste nicht. Zu prüfen:
+   `serve_child_in_tests!` mit musl, wo `args_os` vor `main` leer sein kann.
 
 ## Fragen
 
@@ -139,13 +142,13 @@ Beim Bauen zu klären:
 - Der Mac-Aufruf für die Sandbox (`sandbox_init`) gilt seit Jahren als veraltet, geht aber noch (Schritt 0). Fällt er
   weg, laufen keine Skripte mehr, bis es einen anderen Weg gibt.
 - **Gefunden beim Bauen:** `(deny default)` verbietet nicht alles. Aus dem gesperrten Kind waren Argumente und Umgebung
-  anderer Programme lesbar (dort stehen oft API-Schlüssel), dazu die Seriennummer und der NVRAM. Das Profil nennt diese
-  Operationen deshalb einzeln; ein Test probiert 19 Wege aus dem gesperrten Kind und zum Vergleich aus einem offenen
-  Prozess.
-- **Grenze:** Dateinummern, Prozessorzeit und Speicherabbild des Kindes sind begrenzt, seine Mach-Ports abgegeben. Ein
-  übernommenes Kind kann die Signale zurückstellen und doch einen Absturzbericht auslösen; mehr als die Meldung hat es
-  davon nicht. Läuft in der offenen App eine ältere Fassung ohne `serve_child` an deren Stelle, startet sie einmal und
-  wird nach höchstens 20 s beendet.
+  anderer Programme lesbar (dort stehen oft API-Schlüssel), dazu die Seriennummer, der NVRAM und die Netzwerkadressen.
+  Das Profil nennt diese Operationen deshalb einzeln; ein Test probiert 23 Wege aus dem gesperrten Kind und zum
+  Vergleich aus einem offenen Prozess.
+- **Grenze:** Dateinummern, Prozessorzeit und Speicherabbild des Kindes sind begrenzt, seine Wege zu Diensten und zum
+  Absturzmelder der App geleert. Ein übernommenes Kind kann die Signale zurückstellen und doch einen Absturzbericht
+  auslösen; mehr als die Meldung hat es davon nicht. Läuft in der offenen App eine ältere Fassung ohne `serve_child` an
+  deren Stelle, startet sie einmal und wird nach höchstens 20 s beendet.
 - **Geklärt:** Ein abgestürztes Kind fängt die Signale selbst und beendet sich still; auch ein Stapelüberlauf legt
   keinen Absturzbericht mehr ab.
 - Wird die App gerade ersetzt, wenn ein Skript startet, scheitert es mit klarer Meldung.

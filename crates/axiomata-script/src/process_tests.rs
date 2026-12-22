@@ -15,7 +15,9 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::child::leave;
-use crate::host::{NotReady, Process, ready, served};
+use crate::host::{MAX_CALLS, NotReady, Process, ready, served};
+use crate::output::DROPPED;
+use crate::test_support::{LONG, echo_catalog, soon};
 use crate::wire::{self, End, FromScript, PROTOCOL, ToScript};
 
 /// In the script's process: plays the part `code` names, if it names one, and ends.
@@ -89,6 +91,21 @@ pub(crate) fn act(code: &str, to_host: &mut File) {
             loop {
                 std::thread::sleep(LONG);
             }
+        }
+        "limits" => {
+            let limit = |what| {
+                // SAFETY: a plain value the call fills.
+                unsafe {
+                    let mut limit: libc::rlimit = std::mem::zeroed();
+                    libc::getrlimit(what, &raw mut limit);
+                    [limit.rlim_cur, limit.rlim_max]
+                }
+            };
+            let set = [libc::RLIMIT_CORE, libc::RLIMIT_NOFILE, libc::RLIMIT_CPU].map(limit);
+            tell(FromScript::End(End::Returned {
+                text: Some(json!(set).to_string()),
+                stored: HashMap::new(),
+            }))
         }
         "foreign" => [("rm", "{}"), ("echo", "[1]"), ("echo", "{\"a\":1,\"a\":2}")]
             .into_iter()
@@ -205,8 +222,41 @@ fn reads_hardware() -> bool {
     }
 }
 
+/// Whether the addresses of the computer in its networks can be listed.
+fn reads_addresses() -> bool {
+    /// `SIOCGIFCONF` of the system's headers, and its `struct ifconf`.
+    const LIST: libc::c_ulong = 0xc00c_6924;
+    #[repr(C, packed(4))]
+    struct Interfaces {
+        size: c_int,
+        list: *mut u8,
+    }
+    let mut list = [0_u8; 8192];
+    let mut interfaces = Interfaces {
+        size: 8192,
+        list: list.as_mut_ptr(),
+    };
+    // SAFETY: the list is as large as said; the socket is closed again.
+    unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        let listed = libc::ioctl(socket, LIST, &raw mut interfaces) == 0;
+        libc::close(socket);
+        listed && interfaces.size > 0
+    }
+}
+
+/// Whether the flags of another process's code signature can be read.
+fn reads_signature(process: c_int) -> bool {
+    unsafe extern "C" {
+        fn csops(process: c_int, what: u32, answer: *mut c_void, size: usize) -> c_int;
+    }
+    let mut flags = 0_u32;
+    // SAFETY: operation 0 fills the four bytes it is given.
+    unsafe { csops(process, 0, (&raw mut flags).cast(), 4) == 0 }
+}
+
 /// How many ways [`reached`] tries.
-const WAYS: usize = 19;
+const WAYS: usize = 23;
 
 /// What of the system this process gets at, by name. `places` are the test's own: a folder, a socket in it that
 /// listens, a TCP address that does, a file number open in the host.
@@ -255,6 +305,19 @@ fn reached(places: &Value) -> Vec<&'static str> {
             "look into the host",
             reads_arguments(places["host"].as_i64().unwrap() as c_int),
         ),
+        (
+            "copy a file",
+            std::fs::copy(folder.join("secret"), folder.join("copy")).is_ok(),
+        ),
+        (
+            "link a file",
+            std::fs::hard_link(folder.join("secret"), folder.join("link")).is_ok(),
+        ),
+        ("read the computer's addresses", reads_addresses()),
+        (
+            "read who signed the host",
+            reads_signature(places["host"].as_i64().unwrap() as c_int),
+        ),
         ("read what the computer is", reads_hardware()),
         ("the keychain", service(c"com.apple.SecurityServer")),
         ("the user's permissions", service(c"com.apple.tccd")),
@@ -283,14 +346,9 @@ async fn play(part: &str, time: Duration, kept: &Kept) -> (Ended, Vec<String>) {
         }
         seen
     });
-    let echo = ToolSpec {
-        name: "echo".into(),
-        description: String::new(),
-        parameters: json!({}),
-    };
     let ended = run(
         Script::javascript(part),
-        Arc::new(Catalog::new(vec![echo])),
+        echo_catalog(),
         Arc::clone(kept),
         Limits::default(),
         Interrupt::until(Instant::now() + time),
@@ -299,8 +357,6 @@ async fn play(part: &str, time: Duration, kept: &Kept) -> (Ended, Vec<String>) {
     .await;
     (ended, tools.await.unwrap())
 }
-
-const LONG: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn a_process_that_crashes_or_talks_nonsense_fails_its_script_and_nothing_else() {
@@ -522,14 +578,9 @@ async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
 #[tokio::test]
 async fn a_dropped_run_ends_its_process_and_cancels_its_calls() {
     let (requests, mut asked) = mpsc::channel::<Request>(8);
-    let echo = ToolSpec {
-        name: "echo".into(),
-        description: String::new(),
-        parameters: json!({}),
-    };
     let running = run(
         Script::javascript("!number"),
-        Arc::new(Catalog::new(vec![echo])),
+        echo_catalog(),
         Kept::default(),
         Limits::default(),
         soon(),
@@ -550,10 +601,6 @@ fn the_start_is_not_the_scripts_time() {
     let interrupt = Interrupt::until(Instant::now());
     assert!(interrupt.over());
     assert!(!interrupt.moved_on(Duration::from_secs(60)).over());
-}
-
-fn soon() -> Interrupt {
-    Interrupt::until(Instant::now() + LONG)
 }
 
 #[tokio::test]
@@ -594,15 +641,10 @@ async fn a_stop_counts_at_once_for_the_scripts_end_and_for_its_next_call() {
             }
             seen
         });
-        let echo = ToolSpec {
-            name: "echo".into(),
-            description: String::new(),
-            parameters: json!({}),
-        };
         let kept = Kept::default();
         let ended = run(
             Script::javascript(format!("await tools.echo({{}}); {then}")),
-            Arc::new(Catalog::new(vec![echo])),
+            echo_catalog(),
             Arc::clone(&kept),
             Limits::default(),
             interrupt,
@@ -643,4 +685,37 @@ fn a_process_whose_host_is_another_ends_though_its_pipes_stay_open() {
     assert!(own.try_wait().unwrap().is_none(), "its host still lives");
     own.kill().unwrap();
     own.wait().unwrap();
+}
+
+#[tokio::test]
+async fn the_process_has_limits_of_its_own() {
+    let (ended, _) = play("!limits", LONG, &Kept::default()).await;
+    assert_eq!(ended.text, "[[0,0],[32,32],[600,600]]");
+}
+
+#[tokio::test]
+async fn more_calls_than_answers_are_kept_for_are_refused_not_broken() {
+    let (requests, mut asked) = mpsc::channel::<Request>(8);
+    let tools = tokio::spawn(async move {
+        while let Some(request) = asked.recv().await {
+            let _ = request.reply.send(Reply::Done("x".into()));
+        }
+    });
+    let limits = Limits {
+        max_calls: usize::MAX,
+        ..Limits::default()
+    };
+    let code = "const all = await Promise.allSettled(Array.from({ length: 3000 }, () => tools.echo({}))); \
+                return all.filter((one) => one.status === 'fulfilled').length";
+    let ended = run(
+        Script::javascript(code),
+        echo_catalog(),
+        Kept::default(),
+        limits,
+        soon(),
+        requests,
+    )
+    .await;
+    assert_eq!((ended.text.as_str(), ended.calls), ("1024", MAX_CALLS));
+    tools.await.unwrap();
 }

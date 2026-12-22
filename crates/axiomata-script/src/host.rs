@@ -17,23 +17,24 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::catalog::Catalog;
+use crate::output::{Printed, bounded, buffered, too_large};
 use crate::wire::{
     self, End, FromScript, MAX_NAME_CHARS, MAX_WAITS, PROTOCOL, Start, ToScript, Tool,
 };
 use crate::{
-    Ended, Ending, Interrupt, Kept, Language, Limits, Printed, Reply, Request, Script, bounded,
-    buffered, child, store, too_large,
+    Ended, Ending, Interrupt, Kept, Language, Limits, Reply, Request, Script, child, platform,
+    store,
 };
 
 /// How often the host looks whether a script was stopped, ran out of time or takes too much memory.
 const TICK: Duration = Duration::from_millis(50);
 /// How long the process may take until it is ready. Its time does not count as the script's: the first start of a
 /// program after it was installed takes the system over a second, more under load.
-const START: Duration = Duration::from_secs(20);
+pub const MAX_START: Duration = Duration::from_secs(20);
 /// The memory the process may take beside its script's: the program itself, and TypeScript's removal of types.
 const ROOM_BYTES: u64 = 512 * 1024 * 1024;
-/// Answers to calls kept for a process that does not read them yet; no more, however many calls a host allows.
-const MAX_ANSWERS: usize = 1024;
+/// The most calls a script gets, however many its host allows: room for each one's answer is held from the start.
+pub(crate) const MAX_CALLS: usize = 1024;
 /// Messages read ahead of the host: few, as each may be large.
 const READ_AHEAD: usize = 4;
 
@@ -42,8 +43,9 @@ static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Makes this program one that can run scripts: **the first thing in `main`**.
 ///
-/// In a script's process, which is this program started again by [`run`], it does not return. In the app itself it
-/// only notes that it was called, and returns at once.
+/// Before an async runtime above all: under `#[tokio::main]` the body of `main` is too late, and every script fails and
+/// says so. In a script's process, which is this program started again by [`run`], it does not return. In the app
+/// itself it only notes that it was called, and returns at once.
 pub fn serve_child() {
     let mut arguments = std::env::args_os().skip(1);
     if arguments
@@ -57,8 +59,9 @@ pub fn serve_child() {
     PROGRAM.get_or_init(|| std::path::absolute(std::env::current_exe().ok()?).ok());
 }
 
-/// Why no script can run in this program.
+/// Why no script can run in this program. More reasons may follow with more systems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Unavailable {
     /// Its `main` does not call [`serve_child`]: started again, it would open as a second app.
     #[error("this program does not serve scripts")]
@@ -74,7 +77,8 @@ pub enum Unavailable {
     System,
 }
 
-/// Whether scripts can run in this program. A host asks before it offers them to a model.
+/// Whether scripts can run in this program. A host asks before it offers them to a model. It looks only at what is
+/// known without starting anything: a process that then cannot lock itself in fails its script, and says so.
 ///
 /// # Errors
 ///
@@ -84,11 +88,11 @@ pub fn available() -> Result<(), Unavailable> {
 }
 
 fn program() -> Result<&'static PathBuf, Unavailable> {
-    if !cfg!(target_os = "macos") {
+    if !platform::SUPPORTED {
         return Err(Unavailable::System);
     }
     let program = served(PROGRAM.get())?;
-    if sandboxed() {
+    if platform::sandboxed() {
         return Err(Unavailable::Sandboxed);
     }
     Ok(program)
@@ -102,27 +106,14 @@ pub(crate) fn served(noted: Option<&Option<PathBuf>>) -> Result<&PathBuf, Unavai
         .ok_or(Unavailable::NoProgram)
 }
 
-/// Whether this process runs in a sandbox: a second one is refused inside it.
-#[cfg(target_os = "macos")]
-fn sandboxed() -> bool {
-    use std::ffi::{c_char, c_int};
-    unsafe extern "C" {
-        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
-    }
-    // SAFETY: without an operation it only answers whether the process, this one, has a sandbox.
-    unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) != 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn sandboxed() -> bool {
-    false
-}
-
 /// Runs `script` in a process of its own; every tool call goes out through `requests` and is answered by the host.
 /// Returns how it ended.
 ///
 /// The script's time starts once its process is ready: `interrupt`'s deadline moves on by what that took. A script
 /// sees the `kept` values as they were when it started. Dropping the future ends the script.
+///
+/// While the process starts, for at most [`MAX_START`], only a stop ends it; so this returns at the latest that long
+/// after the deadline.
 pub async fn run(
     script: Script,
     catalog: Arc<Catalog>,
@@ -131,6 +122,10 @@ pub async fn run(
     interrupt: Interrupt,
     requests: mpsc::Sender<Request>,
 ) -> Ended {
+    let limits = Limits {
+        max_calls: limits.max_calls.min(MAX_CALLS),
+        ..limits
+    };
     if script.code.chars().count() > limits.max_source_chars {
         return failed(
             &format!(
@@ -163,15 +158,7 @@ pub async fn run(
         max_output_chars: limits.max_output_chars,
         max_argument_bytes: limits.max_argument_bytes,
         max_wait_secs: limits.max_wait.as_secs_f64(),
-        tools: catalog
-            .specs
-            .iter()
-            .map(|spec| Tool {
-                name: spec.name.clone(),
-                description: spec.description.clone(),
-                parameters: spec.parameters.clone(),
-            })
-            .collect(),
+        tools: catalog.specs.iter().map(Tool::from).collect(),
         kept: kept.lock().unwrap_or_else(|p| p.into_inner()).clone(),
     };
     let running = Running {
@@ -231,7 +218,7 @@ pub(crate) async fn ready(
                 if interrupt.stopped() {
                     return Err(NotReady::Stopped);
                 }
-                if since.elapsed() > START {
+                if since.elapsed() > MAX_START {
                     return Err(NotReady::Failed("the script's process did not start in time".into()));
                 }
             }
@@ -281,8 +268,7 @@ impl Process {
             return Err(io::ErrorKind::BrokenPipe.into());
         };
         // Room for every answer it can have open: more waiting means that it does not read.
-        let answers = limits.max_calls.min(MAX_ANSWERS) + MAX_WAITS;
-        let (tell, told) = sync_channel::<Vec<u8>>(answers + 1);
+        let (tell, told) = sync_channel::<Vec<u8>>(limits.max_calls + MAX_WAITS + 1);
         let (hear, heard) = mpsc::channel(READ_AHEAD);
         let process = Self { child, tell, heard };
         let most = longest(limits);
@@ -314,28 +300,6 @@ impl Process {
     pub(crate) fn tell(&self, message: &ToScript) -> bool {
         wire::encode(message)
             .is_ok_and(|framed| !matches!(self.tell.try_send(framed), Err(TrySendError::Full(_))))
-    }
-
-    /// The memory the process takes, if the system says.
-    #[cfg(target_os = "macos")]
-    fn memory(&self) -> Option<u64> {
-        let pid = libc::pid_t::try_from(self.child.id()).ok()?;
-        // SAFETY: the buffer is a whole `rusage_info_v2`, as the flavour says, all zeros being valid for it; the
-        // process is not reaped yet, so the number is still its own.
-        unsafe {
-            let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
-            let answered = libc::proc_pid_rusage(
-                pid,
-                libc::RUSAGE_INFO_V2,
-                (&raw mut usage).cast::<libc::rusage_info_t>(),
-            );
-            (answered == 0).then_some(usage.ri_phys_footprint)
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn memory(&self) -> Option<u64> {
-        None
     }
 }
 
@@ -469,7 +433,7 @@ impl Running {
                         break (Ending::Interrupted, Some(why_over(&self.interrupt)));
                     }
                     let most = ROOM_BYTES.saturating_add(self.limits.memory_bytes as u64);
-                    if self.process.memory().is_some_and(|taken| taken > most) {
+                    if platform::memory(self.process.child.id()).is_some_and(|taken| taken > most) {
                         break (Ending::Failed, Some("Script error: it took too much memory".into()));
                     }
                 }
