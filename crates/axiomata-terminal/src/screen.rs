@@ -317,8 +317,10 @@ pub struct Screen {
     /// scroll itself away immediately after being printed (found by a
     /// failing test, not by inspection: `erase_in_line_from_cursor_...`
     /// erased a line that eager-wrap had already scrolled off-screen).
-    /// Cleared by anything other than `print` — a cursor move, `\r`, `\n`,
-    /// etc. all cancel the pending wrap rather than letting it fire later.
+    /// Cancelled by what moves the cursor or changes cells — a cursor move,
+    /// `\r`, `\n`, an erase. A colour change (SGR), a query or a bell leaves
+    /// it, as in xterm: a program that colours text across the edge goes on
+    /// in the next row (see [`keeps_pending_wrap`]).
     wrap_pending: bool,
     /// Current SGR state for the next printed character. Only the
     /// colour/bold/underline fields are meaningful here — `pen.ch` is never
@@ -1415,6 +1417,12 @@ impl Screen {
     }
 }
 
+/// Whether the CSI sequence ending in `action` neither moves the cursor nor changes a cell, so a wrap pending at the
+/// right edge still happens: SGR, and the queries a program is only answered (DA, DSR, XTWINOPS).
+fn keeps_pending_wrap(action: char) -> bool {
+    matches!(action, 'm' | 'c' | 'n' | 't')
+}
+
 impl Perform for Screen {
     fn print(&mut self, c: char) {
         let width = match c.width() {
@@ -1470,7 +1478,9 @@ impl Perform for Screen {
     }
 
     fn execute(&mut self, byte: u8) {
-        self.wrap_pending = false;
+        if matches!(byte, b'\r' | b'\n' | 0x08 | b'\t') {
+            self.wrap_pending = false;
+        }
         match byte {
             b'\r' => self.cursor_col = 0,
             b'\n' => self.line_feed(),
@@ -1515,7 +1525,9 @@ impl Perform for Screen {
             self.marked_csi(params, intermediates, action);
             return;
         }
-        self.wrap_pending = false;
+        if !keeps_pending_wrap(action) {
+            self.wrap_pending = false;
+        }
         match action {
             'A' => self.cursor_up(Self::first_param_or(params, 1) as usize),
             'B' => self.cursor_down(Self::first_param_or(params, 1) as usize),
@@ -2437,6 +2449,44 @@ mod tests {
         assert_eq!(screen.line_text(0), "hello");
         assert_eq!(screen.line_text(1), "Z    ");
         assert_eq!(screen.cursor(), (1, 1));
+    }
+
+    /// Owner-reported in Lohe: zsh drew a suggestion in grey across the right edge, a colour change just at the edge.
+    /// The wrap was lost there, so the shell and the screen disagreed on the cursor from then on and the next letters
+    /// stood on the prompt's end.
+    #[test]
+    fn a_wrap_pending_at_the_edge_outlasts_colours_queries_and_a_bell() {
+        for between in [
+            "\x1b[39m\x1b[90m",
+            "\x1b[m",
+            "\x1b[6n",
+            "\x1b[c",
+            "\x1b[18t",
+            "\x07",
+        ] {
+            let mut screen = Screen::new(2, 5);
+            let mut parser = vte::Parser::new();
+            parser.advance(&mut screen, format!("hello{between}Z").as_bytes());
+            assert_eq!(screen.line_text(0), "hello", "after {between:?}");
+            assert_eq!(screen.line_text(1), "Z    ", "after {between:?}");
+            assert_eq!(screen.cursor(), (1, 1), "after {between:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrap_pending_at_the_edge_is_cancelled_by_what_moves_the_cursor_or_erases() {
+        for (between, first) in [
+            ("\r", "Zello"),
+            ("\x08", "helZo"),
+            ("\x1b[2D", "heZlo"),
+            ("\x1b[K", "hellZ"),
+        ] {
+            let mut screen = Screen::new(2, 5);
+            let mut parser = vte::Parser::new();
+            parser.advance(&mut screen, format!("hello{between}Z").as_bytes());
+            assert_eq!(screen.line_text(0), first, "after {between:?}");
+            assert_eq!(screen.line_text(1), "     ", "after {between:?}");
+        }
     }
 
     #[test]
