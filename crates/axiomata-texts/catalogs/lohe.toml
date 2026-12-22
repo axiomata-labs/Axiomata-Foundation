@@ -1921,8 +1921,8 @@ en = "Keep it"
 de = "Behalten"
 
 [studioNotInReview]
-en = "Only a card in review can be sent back"
-de = "Zurückgeben lässt sich nur eine Karte im Review"
+en = "Only a card in review or just signed off can be sent back"
+de = "Zurückgeben lässt sich nur eine Karte im Review oder nach der Abnahme"
 
 [studioNotSignedOff]
 en = "Only a card that was signed off can be taken over"
