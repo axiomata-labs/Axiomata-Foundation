@@ -138,6 +138,14 @@ Beim Bauen zu klären:
 
 - Der Mac-Aufruf für die Sandbox (`sandbox_init`) gilt seit Jahren als veraltet, geht aber noch (Schritt 0). Fällt er
   weg, laufen keine Skripte mehr, bis es einen anderen Weg gibt.
+- **Gefunden beim Bauen:** `(deny default)` verbietet nicht alles. Aus dem gesperrten Kind waren Argumente und Umgebung
+  anderer Programme lesbar (dort stehen oft API-Schlüssel), dazu die Seriennummer und der NVRAM. Das Profil nennt diese
+  Operationen deshalb einzeln; ein Test probiert 19 Wege aus dem gesperrten Kind und zum Vergleich aus einem offenen
+  Prozess.
+- **Grenze:** Dateinummern, Prozessorzeit und Speicherabbild des Kindes sind begrenzt, seine Mach-Ports abgegeben. Ein
+  übernommenes Kind kann die Signale zurückstellen und doch einen Absturzbericht auslösen; mehr als die Meldung hat es
+  davon nicht. Läuft in der offenen App eine ältere Fassung ohne `serve_child` an deren Stelle, startet sie einmal und
+  wird nach höchstens 20 s beendet.
 - **Geklärt:** Ein abgestürztes Kind fängt die Signale selbst und beendet sich still; auch ein Stapelüberlauf legt
   keinen Absturzbericht mehr ab.
 - Wird die App gerade ersetzt, wenn ein Skript startet, scheitert es mit klarer Meldung.

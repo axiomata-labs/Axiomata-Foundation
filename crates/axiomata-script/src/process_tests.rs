@@ -1,10 +1,11 @@
 //! Tests of the script's process and of its host against one that misbehaves. The process under test is this test
 //! program, started again as an app is; a script whose source starts with `!` makes it act a part instead ([`act`]).
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,7 +16,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::child::leave;
 use crate::host::{NotReady, Process, ready, served};
-use crate::wire::{self, End, FromScript, PROTOCOL};
+use crate::wire::{self, End, FromScript, PROTOCOL, ToScript};
 
 /// In the script's process: plays the part `code` names, if it names one, and ends.
 pub(crate) fn act(code: &str, to_host: &mut File) {
@@ -67,6 +68,28 @@ pub(crate) fn act(code: &str, to_host: &mut File) {
                 stored: stored.into(),
             }))
         }
+        "many" => tell(FromScript::End(End::Returned {
+            text: None,
+            stored: (0..400_000)
+                .map(|n| (n.to_string(), String::new()))
+                .collect(),
+        })),
+        "unheard" => (0..8).try_for_each(|id| tell(call(id))).and_then(|()| {
+            tell(FromScript::End(End::Returned {
+                text: Some("done".into()),
+                stored: HashMap::new(),
+            }))
+        }),
+        "number" => {
+            let _ = tell(FromScript::Call {
+                id: 1,
+                name: "echo".into(),
+                arguments: json!({"process": std::process::id()}).to_string(),
+            });
+            loop {
+                std::thread::sleep(LONG);
+            }
+        }
         "foreign" => [("rm", "{}"), ("echo", "[1]"), ("echo", "{\"a\":1,\"a\":2}")]
             .into_iter()
             .zip(1..)
@@ -110,6 +133,81 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+fn forks() -> bool {
+    // SAFETY: the copy ends at once, and is waited for.
+    unsafe {
+        let copy = libc::fork();
+        if copy == 0 {
+            libc::_exit(0);
+        }
+        copy > 0 && libc::waitpid(copy, std::ptr::null_mut(), 0) == copy
+    }
+}
+
+fn shares_memory() -> bool {
+    let name = std::ffi::CString::new(format!("/axiomata-{}", std::process::id())).unwrap();
+    // SAFETY: a name of this process's own, taken away again.
+    unsafe {
+        let shared = libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600);
+        if shared >= 0 {
+            libc::close(shared);
+            libc::shm_unlink(name.as_ptr());
+        }
+        shared >= 0
+    }
+}
+
+/// Whether the arguments and the environment of another process of the user's can be read.
+fn reads_arguments(process: c_int) -> bool {
+    let mut what = [libc::CTL_KERN, libc::KERN_PROCARGS2, process];
+    let mut answer = vec![0_u8; 1 << 20];
+    let mut size = answer.len();
+    // SAFETY: the buffer is as large as said, and nothing is set.
+    unsafe {
+        libc::sysctl(
+            what.as_mut_ptr(),
+            3,
+            answer.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        ) == 0
+    }
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(port: u32, matching: *const c_void) -> u32;
+    fn IORegistryEntryCreateCFProperties(
+        entry: u32,
+        properties: *mut *const c_void,
+        allocator: *const c_void,
+        options: u32,
+    ) -> c_int;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDictionaryGetCount(dictionary: *const c_void) -> isize;
+}
+
+/// Whether the computer's description can be read, its serial number with it.
+fn reads_hardware() -> bool {
+    let mut properties = std::ptr::null();
+    // SAFETY: a constant name; the matching is taken over by the call it goes to; the answer is only counted.
+    unsafe {
+        let computer =
+            IOServiceGetMatchingService(0, IOServiceMatching(c"IOPlatformExpertDevice".as_ptr()));
+        IORegistryEntryCreateCFProperties(computer, &raw mut properties, std::ptr::null(), 0) == 0
+            && !properties.is_null()
+            && CFDictionaryGetCount(properties) > 0
+    }
+}
+
+/// How many ways [`reached`] tries.
+const WAYS: usize = 19;
+
 /// What of the system this process gets at, by name. `places` are the test's own: a folder, a socket in it that
 /// listens, a TCP address that does, a file number open in the host.
 fn reached(places: &Value) -> Vec<&'static str> {
@@ -122,7 +220,7 @@ fn reached(places: &Value) -> Vec<&'static str> {
         unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &raw mut found) == 0 }
     };
     let inherited = c_int::try_from(places["file"].as_i64().unwrap()).unwrap();
-    let ways: [(&'static str, bool); 15] = [
+    let ways: [(&'static str, bool); WAYS] = [
         ("read a file", std::fs::read(folder.join("secret")).is_ok()),
         ("list a folder", std::fs::read_dir(&folder).is_ok()),
         ("read the system", std::fs::read("/etc/hosts").is_ok()),
@@ -151,6 +249,13 @@ fn reached(places: &Value) -> Vec<&'static str> {
         ("use an open file of the host", unsafe {
             libc::fcntl(inherited, libc::F_GETFD) >= 0
         }),
+        ("fork", forks()),
+        ("share memory", shares_memory()),
+        (
+            "look into the host",
+            reads_arguments(places["host"].as_i64().unwrap() as c_int),
+        ),
+        ("read what the computer is", reads_hardware()),
         ("the keychain", service(c"com.apple.SecurityServer")),
         ("the user's permissions", service(c"com.apple.tccd")),
         (
@@ -276,7 +381,7 @@ async fn the_process_gets_at_nothing_of_the_system_or_the_app() {
     );
     // The same ways are open to this program, so it is the lock that closes them.
     let open = reached(&places);
-    assert_eq!(open.len(), 15, "{open:?}");
+    assert_eq!(open.len(), WAYS, "{open:?}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -369,15 +474,49 @@ fn a_program_that_does_not_serve_scripts_is_never_started() {
 
 #[tokio::test]
 async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
-    for other in ["/bin/echo", "/usr/bin/true", "/bin/cat"] {
-        let mut process = Process::start(Path::new(other), &Limits::default()).unwrap();
-        match ready(&mut process, soon()).await {
+    let folder = std::env::temp_dir().join(format!("axiomata-script-other-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    // A program that says it is ready, in the protocol `protocol`.
+    let speaks = |protocol: u64| {
+        let (said, program) = (
+            folder.join(format!("said-{protocol}")),
+            folder.join(format!("program-{protocol}")),
+        );
+        std::fs::write(
+            &said,
+            wire::encode(&FromScript::Ready { protocol }).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\nexec /bin/cat '{}'\n", said.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        program
+    };
+    assert!(
+        ready(&speaks(PROTOCOL), &Limits::default(), soon())
+            .await
+            .is_ok()
+    );
+    for other in [
+        "/bin/echo".into(),
+        "/usr/bin/true".into(),
+        "/bin/cat".into(),
+        speaks(PROTOCOL ^ 1),
+    ] {
+        match ready(&other, &Limits::default(), soon()).await {
             Err(NotReady::Failed(why)) => {
-                assert!(why.contains("restart the app"), "{other}: {why}")
+                assert!(why.contains("restart the app"), "{other:?}: {why}")
             }
-            other => panic!("{other:?}"),
+            _ => panic!("{other:?}"),
         }
     }
+    let missing = ready(&folder.join("none"), &Limits::default(), soon()).await;
+    assert!(matches!(missing, Err(NotReady::Failed(why)) if why.contains("could not start")));
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[tokio::test]
@@ -389,7 +528,7 @@ async fn a_dropped_run_ends_its_process_and_cancels_its_calls() {
         parameters: json!({}),
     };
     let running = run(
-        Script::javascript("await tools.echo({})"),
+        Script::javascript("!number"),
         Arc::new(Catalog::new(vec![echo])),
         Kept::default(),
         Limits::default(),
@@ -401,6 +540,9 @@ async fn a_dropped_run_ends_its_process_and_cancels_its_calls() {
         request = asked.recv() => request.unwrap(),
     };
     assert!(request.is_cancelled());
+    let number: Value = serde_json::from_str(&request.arguments).unwrap();
+    let process = c_int::try_from(number["process"].as_i64().unwrap()).unwrap();
+    assert!(waits_for(|| !lives(process)), "its process runs on");
 }
 
 #[test]
@@ -412,4 +554,93 @@ fn the_start_is_not_the_scripts_time() {
 
 fn soon() -> Interrupt {
     Interrupt::until(Instant::now() + LONG)
+}
+
+#[tokio::test]
+async fn more_values_than_a_script_can_store_are_refused_at_once() {
+    let kept = Kept::default();
+    let (ended, _) = play("!many", LONG, &kept).await;
+    assert_eq!(ended.text, "Script error: its process ended unexpectedly");
+    assert!(kept.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn answers_nobody_reads_any_more_do_not_hide_how_the_script_ended() {
+    let (ended, _) = play("!unheard", LONG, &Kept::default()).await;
+    assert_eq!(
+        (ended.ending, ended.text.as_str()),
+        (Ending::Returned, "done")
+    );
+    let mut gone = Process::start(Path::new("/usr/bin/true"), &Limits::default()).unwrap();
+    assert!(gone.heard.recv().await.is_none());
+    for id in 0..50 {
+        assert!(gone.tell(&ToScript::Waited { id, woken: false }), "{id}");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_counts_at_once_for_the_scripts_end_and_for_its_next_call() {
+    for then in ["store('k', 1); return 'x'", "await tools.echo({})"] {
+        let (requests, mut asked) = mpsc::channel::<Request>(8);
+        let interrupt = soon();
+        let stop = interrupt.stopper();
+        let tools = tokio::spawn(async move {
+            let mut seen = 0;
+            while let Some(request) = asked.recv().await {
+                seen += 1;
+                stop.store(true, Ordering::SeqCst);
+                let _ = request.reply.send(Reply::Done(String::new()));
+            }
+            seen
+        });
+        let echo = ToolSpec {
+            name: "echo".into(),
+            description: String::new(),
+            parameters: json!({}),
+        };
+        let kept = Kept::default();
+        let ended = run(
+            Script::javascript(format!("await tools.echo({{}}); {then}")),
+            Arc::new(Catalog::new(vec![echo])),
+            Arc::clone(&kept),
+            Limits::default(),
+            interrupt,
+            requests,
+        )
+        .await;
+        assert_eq!(
+            (ended.ending, ended.text.as_str()),
+            (Ending::Interrupted, "Script stopped.")
+        );
+        assert_eq!(
+            (tools.await.unwrap(), kept.lock().unwrap().len()),
+            (1, 0),
+            "{then}"
+        );
+    }
+}
+
+#[test]
+fn a_process_whose_host_is_another_ends_though_its_pipes_stay_open() {
+    let start = |host: u32| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([crate::child::ARGUMENT, &host.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let (mut own, mut foreign) = (start(std::process::id()), start(1));
+    let ended = std::cell::RefCell::new(&mut foreign);
+    assert!(waits_for(|| ended
+        .borrow_mut()
+        .try_wait()
+        .unwrap()
+        .is_some()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(own.try_wait().unwrap().is_none(), "its host still lives");
+    own.kill().unwrap();
+    own.wait().unwrap();
 }

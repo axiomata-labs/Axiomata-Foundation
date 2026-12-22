@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -17,10 +17,12 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::catalog::Catalog;
-use crate::wire::{self, End, FromScript, PROTOCOL, Start, ToScript, Tool};
+use crate::wire::{
+    self, End, FromScript, MAX_NAME_CHARS, MAX_WAITS, PROTOCOL, Start, ToScript, Tool,
+};
 use crate::{
-    Ended, Ending, Interrupt, Kept, Language, Limits, MAX_NAME_CHARS, MAX_WAITS, Printed, Reply,
-    Request, Script, bounded, buffered, child, store, too_large,
+    Ended, Ending, Interrupt, Kept, Language, Limits, Printed, Reply, Request, Script, bounded,
+    buffered, child, store, too_large,
 };
 
 /// How often the host looks whether a script was stopped, ran out of time or takes too much memory.
@@ -30,6 +32,8 @@ const TICK: Duration = Duration::from_millis(50);
 const START: Duration = Duration::from_secs(20);
 /// The memory the process may take beside its script's: the program itself, and TypeScript's removal of types.
 const ROOM_BYTES: u64 = 512 * 1024 * 1024;
+/// Answers to calls kept for a process that does not read them yet; no more, however many calls a host allows.
+const MAX_ANSWERS: usize = 1024;
 /// Messages read ahead of the host: few, as each may be large.
 const READ_AHEAD: usize = 4;
 
@@ -49,7 +53,8 @@ pub fn serve_child() {
         let host = arguments.next().and_then(|pid| pid.to_str()?.parse().ok());
         child::serve(host);
     }
-    PROGRAM.get_or_init(|| std::env::current_exe().ok());
+    // Absolute, as the process starts in another folder.
+    PROGRAM.get_or_init(|| std::path::absolute(std::env::current_exe().ok()?).ok());
 }
 
 /// Why no script can run in this program.
@@ -138,20 +143,14 @@ pub async fn run(
     if interrupt.over() {
         return Shown::default().ended(Ending::Interrupted, Some(why_over(&interrupt)), &limits, 0);
     }
-    let started = program()
-        .map_err(|why| format!("scripts cannot run here: {why}"))
-        .and_then(|program| {
-            Process::start(program, &limits)
-                .map_err(|err| format!("the script's process could not start: {err}"))
-        });
-    let mut process = match started {
-        Ok(process) => process,
-        Err(why) => return failed(&why, &limits),
+    let program = match program() {
+        Ok(program) => program,
+        Err(why) => return failed(&format!("scripts cannot run here: {why}"), &limits),
     };
-    let interrupt = match ready(&mut process, interrupt).await {
-        Ok(interrupt) => interrupt,
-        Err(NotReady::Stopped(interrupt)) => {
-            let why = Some(why_over(&interrupt));
+    let (process, interrupt) = match ready(program, &limits, interrupt).await {
+        Ok(ready) => ready,
+        Err(NotReady::Stopped) => {
+            let why = Some(STOPPED.to_owned());
             return Shown::default().ended(Ending::Interrupted, why, &limits, 0);
         }
         Err(NotReady::Failed(why)) => return failed(&why, &limits),
@@ -192,34 +191,56 @@ pub async fn run(
 /// Why a script's process is not ready.
 #[derive(Debug)]
 pub(crate) enum NotReady {
-    Stopped(Interrupt),
+    Stopped,
     Failed(String),
 }
 
-/// Waits until the process has locked itself in and speaks this program's protocol; the deadline moves on by what
-/// that took.
+/// Starts `program` as a script's process and waits until it has locked itself in and speaks this program's protocol;
+/// the deadline moves on by what that took.
 pub(crate) async fn ready(
-    process: &mut Process,
+    program: &Path,
+    limits: &Limits,
     interrupt: Interrupt,
-) -> Result<Interrupt, NotReady> {
+) -> Result<(Process, Interrupt), NotReady> {
     let since = Instant::now();
-    let first = loop {
+    // On a thread of its own: the system may take a second over a program it has not started before. Nobody there to
+    // take the process, it is dropped, and so ended.
+    let (give, take) = oneshot::channel();
+    let (program, limits) = (program.to_owned(), *limits);
+    let starting = std::thread::Builder::new()
+        .name("script-start".into())
+        .spawn(move || give.send(Process::start(&program, &limits)));
+    if let Err(err) = starting {
+        return Err(NotReady::Failed(format!(
+            "the script's process could not start: {err}"
+        )));
+    }
+    let first = async move {
+        let mut process = take
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()))
+            .map_err(|err| format!("the script's process could not start: {err}"))?;
+        let first = process.heard.recv().await;
+        Ok::<_, String>((process, first))
+    };
+    tokio::pin!(first);
+    let (process, first) = loop {
         tokio::select! {
             biased;
             () = tokio::time::sleep(TICK) => {
                 if interrupt.stopped() {
-                    return Err(NotReady::Stopped(interrupt));
+                    return Err(NotReady::Stopped);
                 }
                 if since.elapsed() > START {
                     return Err(NotReady::Failed("the script's process did not start in time".into()));
                 }
             }
-            first = process.heard.recv() => break first,
+            first = &mut first => break first.map_err(NotReady::Failed)?,
         }
     };
     match first {
         Some(FromScript::Ready { protocol }) if protocol == PROTOCOL => {
-            Ok(interrupt.moved_on(since.elapsed()))
+            Ok((process, interrupt.moved_on(since.elapsed())))
         }
         Some(FromScript::Refused { why }) => Err(NotReady::Failed(format!(
             "the script's process runs nothing: {}",
@@ -237,9 +258,9 @@ const MAX_WHY_CHARS: usize = 300;
 
 /// A script's running process and the pipes to it. Dropped, it is ended.
 pub(crate) struct Process {
-    pub(crate) child: Child,
+    child: Child,
     tell: SyncSender<Vec<u8>>,
-    heard: mpsc::Receiver<FromScript>,
+    pub(crate) heard: mpsc::Receiver<FromScript>,
 }
 
 impl Process {
@@ -260,7 +281,8 @@ impl Process {
             return Err(io::ErrorKind::BrokenPipe.into());
         };
         // Room for every answer it can have open: more waiting means that it does not read.
-        let (tell, told) = sync_channel::<Vec<u8>>(limits.max_calls.saturating_add(MAX_WAITS + 1));
+        let answers = limits.max_calls.min(MAX_ANSWERS) + MAX_WAITS;
+        let (tell, told) = sync_channel::<Vec<u8>>(answers + 1);
         let (hear, heard) = mpsc::channel(READ_AHEAD);
         let process = Self { child, tell, heard };
         let most = longest(limits);
@@ -287,9 +309,11 @@ impl Process {
         Ok(process)
     }
 
-    /// Sends a message; `false` when the process does not read what it asked for.
-    fn tell(&self, message: &ToScript) -> bool {
-        wire::encode(message).is_ok_and(|framed| self.tell.try_send(framed).is_ok())
+    /// Sends a message; `false` when the process does not read what it asked for. One that has ended already is no
+    /// such case: its last message may still wait to be heard.
+    pub(crate) fn tell(&self, message: &ToScript) -> bool {
+        wire::encode(message)
+            .is_ok_and(|framed| !matches!(self.tell.try_send(framed), Err(TrySendError::Full(_))))
     }
 
     /// The memory the process takes, if the system says.
@@ -374,10 +398,13 @@ fn failed(reason: &str, limits: &Limits) -> Ended {
     Shown::default().ended(Ending::Failed, last, limits, 0)
 }
 
+/// The output's last line when the host stopped a script.
+const STOPPED: &str = "Script stopped.";
+
 /// Why an interrupted script ended, for its output.
 fn why_over(interrupt: &Interrupt) -> String {
     if interrupt.stopped() {
-        "Script stopped.".into()
+        STOPPED.into()
     } else {
         "Script interrupted: its time ran out.".into()
     }
@@ -461,10 +488,17 @@ impl Running {
 
     /// The script ended by itself: its last line, and what it stored joins the kept values if it returned.
     fn end(&mut self, end: End, kept: &Kept) -> (Ending, Option<String>) {
+        // Stopped or late since the last look: it did not end by itself in time.
+        if self.interrupt.over() {
+            return (Ending::Interrupted, Some(why_over(&self.interrupt)));
+        }
         match end {
             End::Returned { text, stored } => {
-                store::keep(&mut kept.lock().unwrap_or_else(|p| p.into_inner()), stored);
-                (Ending::Returned, text)
+                if store::keep(&mut kept.lock().unwrap_or_else(|p| p.into_inner()), stored) {
+                    (Ending::Returned, text)
+                } else {
+                    broken()
+                }
             }
             End::Failed(why) => (Ending::Failed, Some(why)),
             End::Stuck => (
@@ -494,6 +528,10 @@ impl Running {
                 });
             }
         };
+        // No tool starts for a script stopped since the last look; the next one ends it.
+        if self.interrupt.over() {
+            return true;
+        }
         self.calls += 1;
         let requests = self.requests.clone();
         let interrupt = self.interrupt.clone();

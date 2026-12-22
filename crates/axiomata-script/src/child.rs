@@ -19,6 +19,8 @@ pub(crate) const ARGUMENT: &str = "axiomata-script-process";
 /// How often the process looks whether its host is still there.
 const HOST_TICK: Duration = Duration::from_millis(250);
 
+/// The processor time a script's process may take, in seconds: its host ends it long before, unless the host hangs.
+const CPU_SECS: libc::rlim_t = 600;
 /// The stack a crash is answered on: the smallest the system takes is 32 KiB.
 const CRASH_STACK_BYTES: usize = 128 * 1024;
 
@@ -114,7 +116,8 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     };
     let locked = close_all_but(&[from_host.as_raw_fd(), to_host.as_raw_fd()])
         .map_err(|err| format!("its open files could not be closed: {err}"))
-        .and_then(|()| lock_in());
+        .and_then(|()| lock_in())
+        .and_then(|()| let_go());
     let ready = match locked {
         Ok(()) => FromScript::Ready { protocol: PROTOCOL },
         Err(why) => FromScript::Refused { why },
@@ -141,6 +144,74 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     let end = runtime.block_on(engine::run(*start, Arc::clone(&host)));
     host.tell(&FromScript::End(end));
     leave(0)
+}
+
+/// Gives up what the lock leaves: files and processor time beyond any script's need, an image of its memory after a
+/// crash, and the ways to the system's services and to a crash reporter of the app that come with every process.
+fn let_go() -> Result<(), String> {
+    for (what, most) in [
+        (libc::RLIMIT_CORE, 0),
+        (libc::RLIMIT_NOFILE, 32),
+        (libc::RLIMIT_CPU, CPU_SECS),
+    ] {
+        let limit = libc::rlimit {
+            rlim_cur: most,
+            rlim_max: most,
+        };
+        // SAFETY: a plain value the call only reads.
+        if unsafe { libc::setrlimit(what, &raw const limit) } != 0 {
+            let err = io::Error::last_os_error();
+            return Err(format!("its limits could not be set: {err}"));
+        }
+    }
+    let_ports_go()
+}
+
+#[cfg(target_os = "macos")]
+fn let_ports_go() -> Result<(), String> {
+    use libc::mach_port_t;
+    /// `EXC_MASK_ALL` and `EXC_MASK_CRASH`, `EXCEPTION_DEFAULT`, `THREAD_STATE_NONE` and `TASK_BOOTSTRAP_PORT` of the
+    /// system's headers.
+    const EVERY_EXCEPTION: u32 = 0x1ffe;
+    const EXCEPTION_DEFAULT: c_int = 1;
+    const THREAD_STATE_NONE: c_int = 5;
+    const TASK_BOOTSTRAP_PORT: c_int = 4;
+    unsafe extern "C" {
+        static mach_task_self_: mach_port_t;
+        fn task_set_exception_ports(
+            task: mach_port_t,
+            exceptions: u32,
+            port: mach_port_t,
+            behavior: c_int,
+            flavor: c_int,
+        ) -> c_int;
+        fn task_set_special_port(task: mach_port_t, which: c_int, port: mach_port_t) -> c_int;
+        fn mach_ports_register(task: mach_port_t, ports: *const mach_port_t, count: u32) -> c_int;
+    }
+    // SAFETY: this process's own task, no port in place of each, and an empty list.
+    let answers = unsafe {
+        [
+            task_set_exception_ports(
+                mach_task_self_,
+                EVERY_EXCEPTION,
+                0,
+                EXCEPTION_DEFAULT,
+                THREAD_STATE_NONE,
+            ),
+            task_set_special_port(mach_task_self_, TASK_BOOTSTRAP_PORT, 0),
+            mach_ports_register(mach_task_self_, std::ptr::null(), 0),
+        ]
+    };
+    if answers == [0; 3] {
+        Ok(())
+    } else {
+        Err(format!("its ports could not be given up: {answers:?}"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn let_ports_go() -> Result<(), String> {
+    Ok(())
 }
 
 /// Ends the process where it stands: nothing is taken apart, so nothing of the engine runs or fails any more.
@@ -189,6 +260,7 @@ fn close_all_but(kept: &[RawFd]) -> io::Result<()> {
         .collect();
     for file in open {
         // SAFETY: at the very start of the process nothing of it uses these numbers; one closed already only fails.
+        // Were one guarded by a library, the system would end the process, which then runs nothing.
         unsafe { libc::close(file) };
     }
     Ok(())
@@ -229,6 +301,16 @@ fn quiet_crashes() {
     }
 }
 
+/// The sandbox a script's process puts itself in. "Everything" leaves out what has a default of its own; of that, what
+/// tells of the user or the computer is named: other processes with their arguments and environment, in which keys
+/// often stand, the computer's serial number and its NVRAM. An operation the system does not know fails the lock.
+#[cfg(target_os = "macos")]
+const PROFILE: &std::ffi::CStr = c"(version 1)
+(deny default)
+(deny process-info* process-info-codesignature process-codesigning*)
+(deny iokit-get-properties iokit-open-service nvram*)
+(deny darwin-notification-post)";
+
 /// Locks this process in, for good: from here on it can compute, and use what it has open.
 #[cfg(target_os = "macos")]
 fn lock_in() -> Result<(), String> {
@@ -240,7 +322,7 @@ fn lock_in() -> Result<(), String> {
     // SAFETY: the profile is a constant text, `error` a place for the message, which stays valid (it is not freed: the
     // process ends right after).
     unsafe {
-        if sandbox_init(c"(version 1)(deny default)".as_ptr(), 0, &raw mut error) == 0 {
+        if sandbox_init(PROFILE.as_ptr(), 0, &raw mut error) == 0 {
             return Ok(());
         }
         let why = if error.is_null() {

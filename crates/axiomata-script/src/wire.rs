@@ -24,6 +24,11 @@ const fn mark(text: &[u8]) -> u64 {
     hash
 }
 
+/// The longest tool name a call may carry.
+pub(crate) const MAX_NAME_CHARS: usize = 64;
+/// How many waits a script may have running at once.
+pub(crate) const MAX_WAITS: usize = 16;
+
 /// What the process needs to run its script: the host's first message.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Start {

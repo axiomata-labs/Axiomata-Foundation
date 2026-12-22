@@ -35,7 +35,12 @@ impl Store {
     pub(crate) fn store(&mut self, key: String, value: String) -> Result<(), &'static str> {
         let mut all: HashMap<&String, &String> = self.kept.iter().collect();
         all.extend(self.written.iter());
-        fits(&all, &key, &value)?;
+        let others = all
+            .iter()
+            .filter(|(k, _)| **k != &key)
+            .map(|(k, v)| chars(k, v))
+            .sum();
+        fits(all.len(), !all.contains_key(&key), others, &key, &value)?;
         self.written.insert(key, value);
         Ok(())
     }
@@ -47,32 +52,46 @@ impl Store {
 }
 
 /// A script returned: what it wrote joins the `kept` values, each as long as it still fits — so two scripts at once
-/// lose nothing of each other's.
-pub(crate) fn keep(kept: &mut HashMap<String, String>, written: HashMap<String, String>) {
+/// lose nothing of each other's. `false`, and nothing joins, for more values than any script can write.
+pub(crate) fn keep(kept: &mut HashMap<String, String>, written: HashMap<String, String>) -> bool {
+    if written.len() > MAX_KEYS {
+        return false;
+    }
+    let mut total: usize = kept.iter().map(|(key, value)| chars(key, value)).sum();
     for (key, value) in written {
-        let all: HashMap<&String, &String> = kept.iter().collect();
-        if fits(&all, &key, &value).is_ok() {
+        let (before, new_key) = match kept.get(&key) {
+            Some(value) => (chars(&key, value), false),
+            None => (0, true),
+        };
+        let others = total - before;
+        if fits(kept.len(), new_key, others, &key, &value).is_ok() {
+            total = others + chars(&key, &value);
             kept.insert(key, value);
         }
     }
+    true
 }
 
-/// Whether `key` with `value` fits beside `all`: the limits on one value, one key, the keys and all together.
-fn fits(all: &HashMap<&String, &String>, key: &str, value: &str) -> Result<(), &'static str> {
+fn chars(key: &str, value: &str) -> usize {
+    key.chars().count() + value.chars().count()
+}
+
+/// Whether `key` with `value` fits beside `keys` keys whose others take `others` characters: the limits on one value,
+/// one key, the keys and all together. Keys count too: many large keys with empty values would grow the map as well.
+fn fits(
+    keys: usize,
+    new_key: bool,
+    others: usize,
+    key: &str,
+    value: &str,
+) -> Result<(), &'static str> {
     if value.chars().count() > MAX_VALUE_CHARS {
         return Err("store: the value is too large");
     }
-    let new_key = !all.keys().any(|k| k.as_str() == key);
-    if key.chars().count() > MAX_KEY_CHARS || (new_key && all.len() >= MAX_KEYS) {
+    if key.chars().count() > MAX_KEY_CHARS || (new_key && keys >= MAX_KEYS) {
         return Err("store: too long a key, or too many keys");
     }
-    // Keys count too: many large keys with empty values would grow the map as well.
-    let total: usize = all
-        .iter()
-        .filter(|(k, _)| k.as_str() != key)
-        .map(|(k, v)| k.chars().count() + v.chars().count())
-        .sum();
-    if total + key.chars().count() + value.chars().count() > MAX_TOTAL_CHARS {
+    if others + chars(key, value) > MAX_TOTAL_CHARS {
         return Err("store: the store is full");
     }
     Ok(())

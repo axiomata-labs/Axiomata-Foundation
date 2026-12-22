@@ -116,7 +116,8 @@ async fn regular_expressions_are_not_there_but_the_string_methods_are() {
         "{}",
         constructed.text
     );
-    let strings = js("return ['a,b'.split(',').length, 'xay'.includes('a'), 'a-b'.replaceAll('-', '+')].join(' ')").await;
+    let strings =
+        js("return ['a,b'.split(',').length, 'xay'.includes('a'), 'a-b'.replaceAll('-', '+')].join(' ')").await;
     assert_eq!(strings.text, "2 true a+b");
 }
 

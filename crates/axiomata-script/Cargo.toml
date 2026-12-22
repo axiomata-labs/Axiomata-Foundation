@@ -27,3 +27,7 @@ missing_docs = "warn"
 doc_markdown = "warn"
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
+
+[[test]]
+name = "app"
+harness = false

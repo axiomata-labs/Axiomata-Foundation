@@ -4,9 +4,9 @@
 //! Pi's); planned in `docs/plans/plugins.md` and Lirvel's `companion.md` §8x.
 //!
 //! * **A process of its own**: the host starts its own program again for every script ([`serve_child`]), which lets go
-//!   of all it was started with, locks itself in — no file, no network, no other program — and only then reads the
-//!   script. When the script is stopped or its time is up the host ends that process, whatever the script does; a crash
-//!   of the engine ends the script and nothing else. Where the process cannot be locked in, no script runs
+//!   of every file it was started with, locks itself in — no file, no network, no other program — and only then reads
+//!   the script. When the script is stopped or its time is up the host ends that process, whatever the script does; a
+//!   crash of the engine ends the script and nothing else. Where the process cannot be locked in, no script runs
 //!   ([`available`]).
 //! * **`QuickJS` through `rquickjs`**: the script is the body of an async function, so `await` and `return` work at the
 //!   top. TypeScript loses its types first (oxc). No Node, no `fetch`, no `require`, no file system, no timers but
@@ -50,10 +50,6 @@ pub use host::{Unavailable, available, run, serve_child};
 
 /// The line that stands for output dropped once the buffer is full.
 const DROPPED: &str = "[… more output dropped: the script printed too much]";
-/// The longest tool name a call may carry.
-const MAX_NAME_CHARS: usize = 64;
-/// How many waits a script may have running at once.
-const MAX_WAITS: usize = 16;
 
 /// The language a script is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -407,7 +403,7 @@ fn bounded(text: String, max: usize) -> (String, bool) {
 /// Lets a test program run scripts: once per crate whose tests do, in a `#[cfg(test)]` module.
 ///
 /// A test program is started again for each script as an app is, but its `main` belongs to the test harness. This puts
-/// [`serve_child`] before that `main`.
+/// [`serve_child`] before that `main`. An app calls [`serve_child`] itself and never this.
 #[macro_export]
 macro_rules! serve_child_in_tests {
     () => {

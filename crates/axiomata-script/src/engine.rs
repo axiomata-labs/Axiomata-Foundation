@@ -18,8 +18,8 @@ use serde_json::json;
 use crate::catalog::{Catalog, ToolSpec};
 use crate::child::Host;
 use crate::store::Store;
-use crate::wire::{End, FromScript, Start};
-use crate::{MAX_NAME_CHARS, MAX_WAITS, Printed, bounded, buffered, typescript};
+use crate::wire::{End, FromScript, MAX_NAME_CHARS, MAX_WAITS, Start};
+use crate::{Printed, bounded, buffered, typescript};
 
 /// How often the watch looks whether a script waits for nothing.
 const TICK: Duration = Duration::from_millis(50);
@@ -81,7 +81,10 @@ const PRELUDE: &str = r#"
   // The Rust helpers, held here and taken off the globals: a script reaches the host only through what follows.
   const emit = __emit, call = __call, pause = __wait, find = __search, describe = __describe, names = __names,
         keep = __store, fetch = __load, MAX_CALLS = __max_calls, MAX_WAITS = __max_waits;
-  for (const k of ["__emit", "__call", "__wait", "__search", "__describe", "__names", "__store", "__load", "__max_calls", "__max_waits"])
+  for (const k of [
+    "__emit", "__call", "__wait", "__search", "__describe", "__names", "__store", "__load",
+    "__max_calls", "__max_waits",
+  ])
     delete globalThis[k];
   const str = (v) => {
     if (typeof v === "string") return v;
