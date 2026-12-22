@@ -2726,9 +2726,20 @@ while True:
                 .unwrap()
                 .contains("closed")
         );
-        host.send(handle, "page-a", &change(&root, 1, 1)).unwrap();
-        assert!(hears_exited(&rx));
+        // Until one fails: another process may hold the pipe's other end a moment longer than the server (started by
+        // `python3` on its way, or while the pipe was made), and a message written then is lost without an error.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut version = 0;
+        while host.is_running(handle) && Instant::now() < deadline {
+            version += 1;
+            if let Err(error) = host.send(handle, "page-a", &change(&root, version, 1)) {
+                // The failed write ended it, not this call: that would say it is hung.
+                assert!(error.to_string().contains(NO_SERVER), "{error}");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         assert!(!host.is_running(handle));
+        assert!(hears_exited(&rx));
         host.shutdown();
         assert!(!alive(pid));
     }
