@@ -148,7 +148,12 @@ Fragen an die Sessions der Apps, so entschieden wie vorgeschlagen:
 - **F2** Läuft ein Skript auf Linux auch ohne Sandbox, wenn der Kernel sie nicht kann? Vorschlag: nein, wie in P5.
 - **F3** Darf `RegExp` zurück, sobald Schritt 2 steht? Ein Fehler darin träfe dann nur noch das Kind. Vorschlag: ja, als
   eigener Schritt danach, erst mit Mac und Linux eingesperrt und mit einem Test, dass endloses Backtracking an der Frist
-  endet. Bei F1 bis F3 sind alle vier mit den Vorschlägen einverstanden, soweit sie betroffen sind.
+  endet. Bei F1 bis F3 sind alle vier mit den Vorschlägen einverstanden, soweit sie betroffen sind. **Wieder da seit dem
+  2026-12-23** (Owner): Endlose Ausdrücke enden an der Frist, zu große am Speicher, beides mit Test. Der Audit fand in
+  der mitgelieferten Engine offene Fehler, die alle damit beginnen, dass ihr Speicher verweigert wird (quickjs-ng 2000,
+  2003, 2008). Darum verweigert ihn ihr niemand mehr: `memory.rs` beendet das Skript an der Grenze. Die nachgestellten
+  Abstürze bleiben damit aus (AddressSanitizer, mit Gegenprobe). `RegExp.prototype.compile` fehlt; nur damit ließ sich
+  ein Ausdruck austauschen, während er benutzt wird.
 
 Beim Bauen zu klären:
 

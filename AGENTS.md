@@ -23,9 +23,10 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
   inherited and locks itself in (`child.rs`; one file per system in `platform/`: a sandbox on macOS, a list of allowed
   system calls on Linux, x86_64 and aarch64; no lock, no script) before it reads anything. The host (`host.rs`) takes
   that process for hostile, checks all it sends, and ends it at a stop or the deadline. The only way out is
-  `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` yet (it comes back as a
-  step of its own, plan F3); limits on memory, calls, output and `wait`. A change to it is tested on Linux too, with
-  both C libraries (below). Lirvel first; Glut's `codemode.rs` moves onto it next.
+  `tools.<name>(args)` — every call a `Request` the host answers on its own path; limits on memory, calls, output and
+  `wait`. The engine's memory comes from `memory.rs`, which ends the script rather than refuse any: the engine has had
+  errors in going on without. A change to it is tested on Linux too, with both C libraries (below). Lirvel first; Glut's
+  `codemode.rs` moves onto it next.
 - `crates/axiomata-plugin` — plugins (`docs/plans/plugins.md`): WebAssembly components with a WIT interface
   (`wit/plugin.wit`, `axiomata:plugin`; each app adds its world), fetched from a GitHub release, an HTTPS address or a
   folder, checked (manifest, SHA-256, imports against the rights asked for, exports), translated once into machine

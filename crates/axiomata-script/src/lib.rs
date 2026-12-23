@@ -15,8 +15,8 @@
 //! * **The host answers every call** ([`Request`]): this crate calls no tool of its own. Whatever guards a host has —
 //!   its switches, its gate, asking its owner — a call from a script passes them as a direct call would. What comes
 //!   from the script's process is checked here, in the host, as if the script had written it itself.
-//! * **No regular expressions**: neither `RegExp` nor regex literals; scripts use the string methods. Compiling one
-//!   could write past its buffer after an out-of-memory (GHSA-rxpx-wj25-jhqq, 2026-07; the bundled engine has the fix).
+//! * **Memory is never refused to the engine**: past [`Limits::memory_bytes`] the script ends where it stands. The
+//!   engine has had errors in going on without memory, most of them around regular expressions.
 //! * **Ending** ([`Ending`]): a script ends when it returns or throws, when the host stops it or its deadline passes,
 //!   or when it waits for nothing — a promise no call and no wait will ever settle.
 //!
@@ -36,6 +36,7 @@ mod child;
 mod engine;
 mod host;
 mod link;
+mod memory;
 mod output;
 mod platform;
 mod store;
@@ -159,7 +160,7 @@ fn strip_fence(code: &str) -> &str {
 /// How far one script may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The memory its JavaScript runtime may take, in bytes.
+    /// The memory its JavaScript runtime may take, in bytes; past them the script ends, and cannot catch it.
     pub memory_bytes: usize,
     /// Tool calls it may make; past them a call is refused, the script goes on.
     /// More than 1024 count as 1024.
@@ -207,9 +208,8 @@ pub fn guide(limits: &Limits) -> String {
          tool calls per script. `await wait(seconds)` pauses, at most {} s at a time; it resolves to `true` when the \
          host cut it short (go on at once), else `false`. `store(key, value)` / `load(key)` keep small JSON values \
          for later scripts. `searchTools(query)` → [{{name, description}}], \
-         `describeTool(name)` → its argument schema, `ALL_TOOLS` → every name. Regular expressions are not available, \
-         and with them neither `match`, `matchAll` nor `search` — use `includes`, `indexOf`, `split` and \
-         `replaceAll`. Error lines count from your first line (in TypeScript only roughly).",
+         `describeTool(name)` → its argument schema, `ALL_TOOLS` → every name. Error lines count from your first line \
+         (in TypeScript only roughly).",
         limits.max_calls,
         limits.max_wait.as_secs()
     )

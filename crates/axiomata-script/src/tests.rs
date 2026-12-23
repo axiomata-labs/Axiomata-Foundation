@@ -97,17 +97,105 @@ async fn the_sandbox_has_no_way_out_but_the_tools() {
 }
 
 #[tokio::test]
-async fn regular_expressions_are_not_there_but_the_string_methods_are() {
-    assert!(!js("return /a/.test('a')").await.ok());
-    let constructed = js("return new RegExp('a').test('a')").await;
-    assert!(
-        !constructed.ok() && constructed.text.contains("RegExp"),
-        "{}",
-        constructed.text
-    );
-    let strings =
-        js("return ['a,b'.split(',').length, 'xay'.includes('a'), 'a-b'.replaceAll('-', '+')].join(' ')").await;
-    assert_eq!(strings.text, "2 true a+b");
+async fn regular_expressions_work_in_every_way_a_script_writes_them() {
+    for (code, expected) in [
+        ("return /a+/.test('caat')", "true"),
+        ("return new RegExp('^b', 'm').test('a\\nb')", "true"),
+        ("return 'a1b22'.match(/\\d+/g).join()", "1,22"),
+        (
+            "return [...'a1b22'.matchAll(/[a-z](\\d+)/g)].map((m) => m[1]).join()",
+            "1,22",
+        ),
+        ("return 'xay'.search(/a/)", "1"),
+        ("return 'a, b;c'.split(/[,;] ?/).join('|')", "a|b|c"),
+        (
+            "return '2026-12-23'.replace(/(?<y>\\d+)-(?<m>\\d+)-(?<d>\\d+)/, '$<d>.$<m>.$<y>')",
+            "23.12.2026",
+        ),
+        ("return 'aXbX'.replaceAll(/x/gi, (x, at) => at)", "a1b3"),
+        ("return 'Größe: 5 €'.match(/\\p{L}+/u)[0]", "Größe"),
+        (
+            "return '5 €, 7 $'.match(/\\d(?= €)/)[0] + '7 $'.match(/(?<=\\d )./)[0]",
+            "5$",
+        ),
+    ] {
+        assert_eq!(js(code).await.text, expected, "{code}");
+    }
+    let typed = with(
+        Script::typescript("const m: RegExpMatchArray | null = 'ab'.match(/b/); return m?.index"),
+        Kept::default(),
+        Limits::default(),
+        soon(),
+    )
+    .await;
+    assert_eq!(typed.text, "1");
+    let broken = js("return new RegExp('(')").await;
+    assert_eq!(broken.ending, Ending::Failed);
+    assert!(broken.text.contains("expecting ')'"), "{}", broken.text);
+}
+
+#[tokio::test]
+async fn a_regular_expression_that_takes_too_much_fails_the_script_and_nothing_else() {
+    for (code, expected) in [
+        // Every repetition is remembered, to come back to.
+        (
+            "/(?:(a)|(b))*c/.test('ab'.repeat(2e6))",
+            "Script error: out of memory",
+        ),
+        // Too large, with too many groups, and nested too deep.
+        (
+            "new RegExp('[a-c]{9}'.repeat(3e6))",
+            "Script error: out of memory",
+        ),
+        (
+            "new RegExp('('.repeat(1e5) + ')'.repeat(1e5))",
+            "caught SyntaxError: too many captures",
+        ),
+        (
+            "new RegExp('(?:'.repeat(1e5) + ')'.repeat(1e5))",
+            "caught SyntaxError: stack overflow",
+        ),
+    ] {
+        let ended = js(&format!(
+            "try {{ {code}; return 'ran' }} catch (e) {{ return 'caught ' + e }}"
+        ))
+        .await;
+        assert_eq!(ended.text, expected, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn wherever_the_memory_ends_the_script_ends_there_and_the_engine_never_goes_on() {
+    // The engine read and wrote past its buffers where it went on after memory was refused: in its compiler, in that of
+    // regular expressions, and while one was matched.
+    let code = r"text('a'); const kept = [];
+        for (let n = 1; ; n++) {
+          kept.push(new RegExp(`(?<n${n}>a|b(?:c|d){1,${n}})*?(?=[x-z\\d]+)\\k<n${n}>|\\p{L}+`, 'gu'));
+          kept.push('abcdx1'.repeat(n).replace(kept.at(-1), (all) => all + n));
+          kept.push(eval(`(a, b) => { let c${n} = a; return b }`));
+        }";
+    let mut scripts = tokio::task::JoinSet::new();
+    for step in 0..48 {
+        scripts.spawn(async move {
+            let limits = Limits {
+                memory_bytes: 512 * 1024 + step * 10_007,
+                ..Limits::default()
+            };
+            with(Script::javascript(code), Kept::default(), limits, soon()).await
+        });
+    }
+    while let Some(ended) = scripts.join_next().await {
+        let ended = ended.unwrap();
+        assert_eq!(
+            (ended.ending, ended.text.as_str()),
+            (Ending::Failed, "a\nScript error: out of memory")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_regular_expression_cannot_be_exchanged_while_it_is_matched() {
+    assert_eq!(js("return typeof /a/.compile").await.text, "undefined");
 }
 
 #[tokio::test]
@@ -140,7 +228,7 @@ async fn store_keeps_values_only_from_scripts_that_succeed() {
 }
 
 /// Scripts that no interrupt of the engine's ends: it is lost in a promise, or a loop in C never asks for it.
-const ENDLESS: [&str; 17] = [
+const ENDLESS: [&str; 19] = [
     "for (;;) {}",
     "await null; for (;;) {}",
     "await tools.echo({ text: 'x' }); try { for (;;) {} } finally { text('never'); }",
@@ -152,7 +240,9 @@ const ENDLESS: [&str; 17] = [
     "const deep = () => { for (;;) { try { new Promise(deep); } catch {} } }; deep();",
     "Error.prepareStackTrace = () => { for (;;) {} }; for (;;) { try { null.x } catch {} }",
     "Error.stackTraceLimit = { valueOf() { for (;;) {} } }; for (;;) { try { null.x } catch {} }",
-    "let l = null; try { for (;;) l = [l]; } catch {} for (;;) { try { for (;;) {} } catch {} }",
+    "/^(a+)+$/.test('a'.repeat(60) + 'b');",
+    "'x'.replace(/x/, () => { for (;;) { try { /(?:a|a)*$/.exec('a'.repeat(99) + 'b') } catch {} } });",
+    "await null; for (;;) { try { 'a'.repeat(99).match(/(a|aa)+\\1\\1b/g) } catch {} }",
     "new Array(4294967295).reverse()",
     "Array.prototype.join.call({ length: 2 ** 53 - 1 }, '')",
     "Array.prototype.reverse.call({ length: 2 ** 53 - 1 });",
@@ -690,23 +780,6 @@ async fn the_hosts_helpers_are_out_of_reach_and_calls_are_checked() {
             .text,
         "there is no tool ab for scripts"
     );
-}
-
-#[tokio::test]
-async fn match_search_and_match_all_fail_plainly_without_regular_expressions() {
-    for code in [
-        "'abc'.match('b')",
-        "'abc'.search('b')",
-        "[...'abc'.matchAll('b')]",
-        "eval('/a/')",
-    ] {
-        let ended = js(&format!(
-            "try {{ {code}; return 'ran' }} catch (e) {{ return e.name }}"
-        ))
-        .await;
-        assert_ne!(ended.text, "ran", "{code}");
-    }
-    assert_eq!(js("return typeof RegExp").await.text, "undefined");
 }
 
 #[tokio::test]

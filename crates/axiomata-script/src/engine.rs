@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::catalog::{Catalog, ToolSpec};
 use crate::link::Link;
+use crate::memory::Bounded;
 use crate::output::{Printed, bounded, buffered, too_large};
 use crate::store::Store;
 use crate::typescript;
@@ -30,10 +31,11 @@ const QUIET_TICKS: u32 = 2;
 /// The stack `QuickJS` may use, well within the main thread's.
 const JS_STACK_BYTES: usize = 256 * 1024;
 
-/// The JavaScript a script gets: what `QuickJS` offers **but regular expressions** (see the crate's documentation).
+/// The JavaScript a script gets, named one by one: what a new engine adds comes in only when it is wanted.
 type Intrinsics = (
     intrinsic::Date,
     intrinsic::Eval,
+    intrinsic::RegExp,
     intrinsic::Json,
     intrinsic::Proxy,
     intrinsic::MapSet,
@@ -87,6 +89,8 @@ const PRELUDE: &str = r#"
     "__max_calls", "__max_waits",
   ])
     delete globalThis[k];
+  // Out of date, and the only way to change an expression while it is matched: errors of the engine's began there.
+  delete RegExp.prototype.compile;
   const str = (v) => {
     if (typeof v === "string") return v;
     if (v === undefined) return "undefined";
@@ -194,8 +198,8 @@ async fn finish(
         |err: rquickjs::Error| format!("error: the script runtime could not start: {err}");
     // Neither is ever taken apart: the process ends anyway, and the engine would crash it over whatever it leaked,
     // before the host heard how the script ended.
-    let runtime = ManuallyDrop::new(AsyncRuntime::new().map_err(could_not)?);
-    runtime.set_memory_limit(start.memory_bytes).await;
+    let memory = Bounded::new(Arc::clone(&host), start.memory_bytes);
+    let runtime = ManuallyDrop::new(AsyncRuntime::new_with_alloc(memory).map_err(could_not)?);
     // A deep recursion ends as a RangeError inside the script, never as a crash.
     runtime.set_max_stack_size(JS_STACK_BYTES).await;
     let context = AsyncContext::custom::<Intrinsics>(&runtime)
