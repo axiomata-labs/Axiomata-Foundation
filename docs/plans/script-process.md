@@ -3,7 +3,7 @@
 Stand 2026-12-23. Die Idee kommt aus dem Security-Audit zu rquickjs 0.15, vorgeschlagen von der Foundation-Session. Der
   Owner lässt sie bauen, wenn die Sessions der betroffenen Apps einverstanden sind. Lirvel, Glut, Axiomata-OS und Lohe
   sind es seit dem 2026-12-22; ihre Bedingungen stehen im Text. Die Schritte 1 bis 3 sind seit dem 2026-12-23 auf
-  `main`, Schritt 4 ist gebaut.
+  `main`, Linux aus Schritt 4 auch.
 
 ## Warum
 
@@ -135,9 +135,9 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
      Speicher doch aus, beendet das System zuerst das Kind (`oom_score_adj`).
    - **musl:** Vor `main` kennt Rust dort keine Argumente; sie kommen dann aus `/proc/self/cmdline`. Ohne das hielte
      sich ein Kind für das Test-Programm und startete alle Tests neu.
-   - **Geprüft** auf arm64 mit glibc 2.36 und 2.44 und mit musl. Für x86_64 ist nur das Übersetzen geprüft: Docker auf
-     dem Mac des Owners übersetzt x86_64 und sagt nichts über seccomp. Das prüft seit dem 2026-12-23 GitHub bei jedem
-     Push auf `main` (`.github/workflows/script-linux.yml`); Glut zieht erst um, wenn dieser Lauf grün ist.
+   - **Geprüft** auf arm64 mit glibc 2.36 und 2.44 und mit musl, auf x86_64 (Kernel 7.0) mit glibc und musl. Docker auf
+     dem Mac des Owners übersetzt x86_64 nur und sagt nichts über seccomp; darum prüft das GitHub bei jedem Push auf
+     `main` (`.github/workflows/script-linux.yml`), zum ersten Mal grün am 2026-12-23. Damit kann Glut umziehen.
 
 ## Fragen
 
