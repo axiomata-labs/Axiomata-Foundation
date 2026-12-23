@@ -1,0 +1,45 @@
+# The tests of `axiomata-script` on a real x86_64 Linux kernel: its scripts run behind a seccomp filter, and Docker on
+# an ARM Mac says nothing about one for x86_64, which it only translates. Once with each C library an app may be built
+# with. The crate's tests on ARM run locally (AGENTS.md).
+name: Scripts on Linux (x86_64)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: script-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: axiomata-script (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - if: endsWith(matrix.target, '-musl')
+        name: musl's C compiler, for QuickJS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: the kernel under test
+        run: uname -srm
+      - name: tests
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo test --locked -p axiomata-script --target "${{ matrix.target }}"
