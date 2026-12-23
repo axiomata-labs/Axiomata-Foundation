@@ -148,7 +148,8 @@ Beim Bauen zu klären:
 - **Grenze:** Dateinummern, Prozessorzeit und Speicherabbild des Kindes sind begrenzt, seine Wege zu Diensten und zum
   Absturzmelder der App geleert. Ein übernommenes Kind kann die Signale zurückstellen und doch einen Absturzbericht
   auslösen; mehr als die Meldung hat es davon nicht. Läuft in der offenen App eine ältere Fassung ohne `serve_child` an
-  deren Stelle, startet sie einmal und wird nach höchstens 20 s beendet.
+  deren Stelle, startet sie einmal und wird nach höchstens 20 s beendet (`Limits::max_start`; eine App kann die Zeit
+  kürzer wählen, nicht länger).
 - **Geklärt:** Ein abgestürztes Kind fängt die Signale selbst und beendet sich still; auch ein Stapelüberlauf legt
   keinen Absturzbericht mehr ab.
 - Wird die App gerade ersetzt, wenn ein Skript startet, scheitert es mit klarer Meldung.

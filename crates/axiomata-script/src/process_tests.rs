@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::child::leave;
-use crate::host::{MAX_CALLS, NotReady, Process, ready, served};
+use crate::host::{MAX_CALLS, NotReady, Process, capped, ready, served};
 use crate::output::DROPPED;
 use crate::test_support::{LONG, echo_catalog, soon};
 use crate::wire::{self, End, FromScript, PROTOCOL, ToScript};
@@ -573,6 +573,70 @@ async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
     let missing = ready(&folder.join("none"), &Limits::default(), soon()).await;
     assert!(matches!(missing, Err(NotReady::Failed(why)) if why.contains("could not start")));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_that_hangs_ends_at_the_hosts_limit_or_its_stop() {
+    let folder = std::env::temp_dir().join(format!("axiomata-script-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    let (program, noted) = (folder.join("program"), folder.join("pid"));
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 60\n",
+            noted.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let limits = Limits {
+        max_start: Duration::from_secs(2),
+        ..Limits::default()
+    };
+    let since = Instant::now();
+    let late = ready(&program, &limits, soon()).await;
+    let took = since.elapsed();
+    assert!(matches!(late, Err(NotReady::Failed(why)) if why.contains("did not start in time")));
+    assert!(took >= limits.max_start && took < MAX_START / 2, "{took:?}");
+    let pid: i32 = std::fs::read_to_string(&noted)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signal 0 is never delivered; it only asks whether the process is there.
+    assert_eq!(
+        unsafe { libc::kill(pid, 0) },
+        -1,
+        "the late process still runs"
+    );
+
+    let interrupt = soon();
+    let stop = interrupt.stopper();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.store(true, Ordering::SeqCst);
+    });
+    let since = Instant::now();
+    let stopped = ready(&program, &Limits::default(), interrupt).await;
+    assert!(matches!(stopped, Err(NotReady::Stopped)));
+    assert!(since.elapsed() < MAX_START / 2);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_host_may_shorten_the_start_but_not_lengthen_it() {
+    let start = |max_start| {
+        capped(Limits {
+            max_start,
+            ..Limits::default()
+        })
+        .max_start
+    };
+    assert_eq!(start(Duration::from_secs(3)), Duration::from_secs(3));
+    assert_eq!(start(Duration::MAX), MAX_START);
+    assert_eq!(Limits::default().max_start, MAX_START);
 }
 
 #[tokio::test]

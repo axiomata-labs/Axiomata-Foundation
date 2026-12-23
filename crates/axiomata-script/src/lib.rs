@@ -26,8 +26,8 @@
 //! [`run`] needs a tokio runtime with its timer. The host answers its [`Request`]s off the task that runs it (another
 //! task or thread): a tool that blocks it would hold up the deadline and the stop. How many scripts run at once is the
 //! host's to decide: each is a process with up to [`Limits::memory_bytes`] for its JavaScript, and it is ended only
-//! once it takes 512 MB more than that. [`run`] can outlast its deadline by [`MAX_START`], the longest a process may
-//! take to start.
+//! once it takes 512 MB more than that. [`run`] can outlast its deadline by [`Limits::max_start`], the longest
+//! a process may take to start.
 //!
 //! TypeScript is parsed as a module and then run inside a function: `namespace` is not supported.
 
@@ -173,6 +173,10 @@ pub struct Limits {
     pub max_wait: Duration,
     /// The largest arguments of one tool call, in bytes: text the host holds while it works.
     pub max_argument_bytes: usize,
+    /// How long its process may take until it is ready; past that the script fails without having run. Too short a time
+    /// fails the first script after an install, whose start takes the system over a second, more under load. More than
+    /// [`MAX_START`] counts as [`MAX_START`].
+    pub max_start: Duration,
 }
 
 impl Default for Limits {
@@ -185,6 +189,7 @@ impl Default for Limits {
             max_source_chars: 100_000,
             max_wait: Duration::from_secs(30),
             max_argument_bytes: 1024 * 1024,
+            max_start: MAX_START,
         }
     }
 }

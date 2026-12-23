@@ -28,8 +28,8 @@ use crate::{
 
 /// How often the host looks whether a script was stopped, ran out of time or takes too much memory.
 const TICK: Duration = Duration::from_millis(50);
-/// How long the process may take until it is ready. Its time does not count as the script's: the first start of a
-/// program after it was installed takes the system over a second, more under load.
+/// The longest a process may take until it is ready, whatever [`Limits::max_start`] says. Its time does not count as
+/// the script's: the first start of a program after it was installed takes the system over a second, more under load.
 pub const MAX_START: Duration = Duration::from_secs(20);
 /// The memory the process may take beside its script's: the program itself, and TypeScript's removal of types.
 const ROOM_BYTES: u64 = 512 * 1024 * 1024;
@@ -112,8 +112,8 @@ pub(crate) fn served(noted: Option<&Option<PathBuf>>) -> Result<&PathBuf, Unavai
 /// The script's time starts once its process is ready: `interrupt`'s deadline moves on by what that took. A script
 /// sees the `kept` values as they were when it started. Dropping the future ends the script.
 ///
-/// While the process starts, for at most [`MAX_START`], only a stop ends it; so this returns at the latest that long
-/// after the deadline.
+/// While the process starts, for at most [`Limits::max_start`], only a stop ends it; so this returns at the latest that
+/// long after the deadline.
 pub async fn run(
     script: Script,
     catalog: Arc<Catalog>,
@@ -122,10 +122,7 @@ pub async fn run(
     interrupt: Interrupt,
     requests: mpsc::Sender<Request>,
 ) -> Ended {
-    let limits = Limits {
-        max_calls: limits.max_calls.min(MAX_CALLS),
-        ..limits
-    };
+    let limits = capped(limits);
     if script.code.chars().count() > limits.max_source_chars {
         return failed(
             &format!(
@@ -175,6 +172,15 @@ pub async fn run(
     running.serve(start, &kept).await
 }
 
+/// The limits as they count: none beyond what this crate holds room or time for.
+pub(crate) fn capped(limits: Limits) -> Limits {
+    Limits {
+        max_calls: limits.max_calls.min(MAX_CALLS),
+        max_start: limits.max_start.min(MAX_START),
+        ..limits
+    }
+}
+
 /// Why a script's process is not ready.
 #[derive(Debug)]
 pub(crate) enum NotReady {
@@ -193,10 +199,10 @@ pub(crate) async fn ready(
     // On a thread of its own: the system may take a second over a program it has not started before. Nobody there to
     // take the process, it is dropped, and so ended.
     let (give, take) = oneshot::channel();
-    let (program, limits) = (program.to_owned(), *limits);
+    let (program, copied) = (program.to_owned(), *limits);
     let starting = std::thread::Builder::new()
         .name("script-start".into())
-        .spawn(move || give.send(Process::start(&program, &limits)));
+        .spawn(move || give.send(Process::start(&program, &copied)));
     if let Err(err) = starting {
         return Err(NotReady::Failed(format!(
             "the script's process could not start: {err}"
@@ -218,7 +224,7 @@ pub(crate) async fn ready(
                 if interrupt.stopped() {
                     return Err(NotReady::Stopped);
                 }
-                if since.elapsed() > MAX_START {
+                if since.elapsed() > limits.max_start {
                     return Err(NotReady::Failed("the script's process did not start in time".into()));
                 }
             }
