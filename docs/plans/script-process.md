@@ -1,9 +1,9 @@
 # Skripte in einem eigenen Prozess (`axiomata-script`)
 
-Stand 2026-12-22. Die Idee kommt aus dem Security-Audit zu rquickjs 0.15, vorgeschlagen von der Foundation-Session. Der
+Stand 2026-12-23. Die Idee kommt aus dem Security-Audit zu rquickjs 0.15, vorgeschlagen von der Foundation-Session. Der
   Owner lässt sie bauen, wenn die Sessions der betroffenen Apps einverstanden sind. Lirvel, Glut, Axiomata-OS und Lohe
-  sind es seit dem 2026-12-22; ihre Bedingungen stehen im Text. Die Schritte 1 und 2 sind auf dem Zweig `script-process`
-  gebaut.
+  sind es seit dem 2026-12-22; ihre Bedingungen stehen im Text. Die Schritte 1 bis 3 sind seit dem 2026-12-23 auf
+  `main`, Schritt 4 ist gebaut.
 
 ## Warum
 
@@ -55,8 +55,8 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
   nennt die Fassung **des Protokolls**, nicht die des Programms: Sitzungen laufen tagelang, und ein Update ersetzt die
   Datei. Die Fassung ist eine Prüfsumme über den Quelltext der Nachrichten, beim Bauen berechnet, damit niemand
   vergisst, sie zu erhöhen (Axiomata-OS). Nur wenn das Protokoll nicht passt, scheitert das Skript, mit der Bitte, die
-  App neu zu starten. Auf Linux endet der Pfad der eigenen Datei nach einem Update auf ` (deleted)`; das wird
-  abgefangen, wie in Glut (Glut, D).
+  App neu zu starten. Auf Linux startet der Host `/proc/self/exe`, also immer die laufende
+  Fassung (Glut, D).
 - **P5 Das Kind sperrt sich ein, bevor es irgendetwas aus der Pipe liest**, auch die erste Nachricht (Lohe, c). Leere
   Umgebung, Ordner `/`, eigene Prozessgruppe, kein Speicherabbild. Geerbte Dateien schließt das Kind selbst, alles außer
   den Pipes, statt sich auf CLOEXEC zu verlassen: Lohes Dienst hält geprüfte Verbindungen, Terminals und die Datenbank
@@ -122,9 +122,22 @@ Kein Ziel: Schutz davor, was ein Skript mit erlaubten Werkzeugen anrichtet. Das 
 3. Lirvel stellt um, in seiner Session. **Keine App benutzt den Stand nach Schritt 1**: Ohne Sandbox wäre ein
    übernommenes Kind so mächtig wie die App (Lirvel, 1). Die Schritte 1 und 2 liegen darum auf einem Zweig und kommen
    erst zusammen auf `main`.
-4. Linux, bevor Glut umzieht. Dann Glut, in seiner Session. Alles Systemabhängige liegt in `platform/`: Eine Datei
-   `linux.rs` muss alles davon haben, auch die Speichergrenze, sonst baut die Kiste nicht. Zu prüfen:
-   `serve_child_in_tests!` mit musl, wo `args_os` vor `main` leer sein kann.
+4. Linux, bevor Glut umzieht, gebaut am 2026-12-23 (`platform/linux.rs`). Dann Glut, in seiner Session.
+   - **Sperre:** `no_new_privs`, kein Speicherabbild, dann ein seccomp-Filter mit einer Erlaubnisliste. Übrig bleiben
+     Lesen und Schreiben offener Dateien, Speicher (nie ausführbar), Warten, Uhr und Zufall. `clone` geht nur mit genau
+     den Flags eines Threads, `clone3` gilt als nicht vorhanden. Eine fremde Architektur beendet das Kind.
+   - **Threads:** Die Typen von TypeScript entfernt ein eigener Thread. Danach verbietet ein zweiter Filter weitere:
+     Ihren Speicher im Kernel sähe die Messung des Hosts nicht, und ihre Nummern teilen sich alle Programme.
+   - **Update:** Gestartet wird `/proc/self/exe`, also immer die laufende Fassung, auch wenn die Datei ersetzt wurde.
+   - **Speicher:** Der Host liest `/proc/<pid>/status`. Verbirgt das System es, scheitert das Skript mit Grund. Der
+     Audit fand zwei Wege daran vorbei, beide sind zu: Geteilter Speicher zählt nicht mehr mit, sobald das Kind ihn
+     loslässt, und ist darum verboten; endet der erste Thread, misst der Host die übrigen. Geht dem Rechner der
+     Speicher doch aus, beendet das System zuerst das Kind (`oom_score_adj`).
+   - **musl:** Vor `main` kennt Rust dort keine Argumente; sie kommen dann aus `/proc/self/cmdline`. Ohne das hielte
+     sich ein Kind für das Test-Programm und startete alle Tests neu.
+   - **Geprüft** auf arm64 mit glibc 2.36 und 2.44 und mit musl. Für x86_64 ist nur das Übersetzen geprüft: Docker auf
+     dem Mac des Owners übersetzt x86_64 und sagt nichts über seccomp. Das prüft seit dem 2026-12-23 GitHub bei jedem
+     Push auf `main` (`.github/workflows/script-linux.yml`); Glut zieht erst um, wenn dieser Lauf grün ist.
 
 ## Fragen
 
@@ -152,5 +165,7 @@ Beim Bauen zu klären:
   kürzer wählen, nicht länger).
 - **Geklärt:** Ein abgestürztes Kind fängt die Signale selbst und beendet sich still; auch ein Stapelüberlauf legt
   keinen Absturzbericht mehr ab.
+- **Gefunden nach Schritt 3:** Im gesperrten Kind rechnete `Date` in UTC, weil die Zeitzone in einer Datei steht. Das
+  Kind lädt sie jetzt vor dem Einsperren und bekommt als einzige Umgebungsvariable `TZ`.
 - Wird die App gerade ersetzt, wenn ein Skript startet, scheitert es mit klarer Meldung.
 - Ob eine App mit Fenster als Kind im Dock auftaucht, wenn `main` früh genug abzweigt. Erwartet: nein.

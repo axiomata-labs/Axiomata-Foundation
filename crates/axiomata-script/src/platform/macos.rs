@@ -1,12 +1,26 @@
 //! macOS: the lock is a sandbox the process puts on itself; the host measures the memory, as macOS takes no limit.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, OsString, c_char, c_int};
 use std::io;
+use std::path::PathBuf;
 
 use libc::mach_port_t;
 
 /// Whether scripts can be locked in on this system.
-pub(crate) const SUPPORTED: bool = true;
+pub(crate) fn supported() -> bool {
+    true
+}
+
+/// This program's file. Its path is noted once, as an update may move it later; absolute, as a script's process starts
+/// in another folder.
+pub(crate) fn program() -> Option<PathBuf> {
+    std::path::absolute(std::env::current_exe().ok()?).ok()
+}
+
+/// The arguments this process was started with, known to Rust before `main` too.
+pub(crate) fn arguments() -> Vec<OsString> {
+    std::env::args_os().collect()
+}
 
 /// Whether this process runs in a sandbox: a second one is refused inside it.
 pub(crate) fn sandboxed() -> bool {
@@ -42,7 +56,7 @@ pub(crate) fn lock_in() -> Result<(), String> {
     // process ends right after).
     unsafe {
         if sandbox_init(PROFILE.as_ptr(), 0, &raw mut error) == 0 {
-            return Ok(());
+            return give_up_ports();
         }
         let why = if error.is_null() {
             io::Error::last_os_error().to_string()
@@ -53,9 +67,14 @@ pub(crate) fn lock_in() -> Result<(), String> {
     }
 }
 
+/// Nothing to do: the system bounds how many threads a process may have.
+pub(crate) fn no_more_threads() -> Result<(), String> {
+    Ok(())
+}
+
 /// Empties the places a process gets its first ways to the system from: the reporter of its crashes, which may be the
 /// app's own, and the port services are looked up with. A copy libraries made of that one stays; the lock refuses it.
-pub(crate) fn give_up_ports() -> Result<(), String> {
+fn give_up_ports() -> Result<(), String> {
     /// `EXC_MASK_ALL` and `EXC_MASK_CRASH`, `EXCEPTION_DEFAULT`, `THREAD_STATE_NONE` and `TASK_BOOTSTRAP_PORT` of the
     /// system's headers.
     const EVERY_EXCEPTION: u32 = 0x1ffe;

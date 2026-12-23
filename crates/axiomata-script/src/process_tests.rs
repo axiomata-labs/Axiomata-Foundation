@@ -1,11 +1,10 @@
 //! Tests of the script's process and of its host against one that misbehaves. The process under test is this test
 //! program, started again as an app is; a script whose source starts with `!` makes it act a part instead ([`act`]).
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::c_int;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,15 +15,22 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::child::leave;
 use crate::host::{MAX_CALLS, NotReady, Process, capped, ready, served};
+use crate::link::Link;
 use crate::output::DROPPED;
 use crate::test_support::{LONG, echo_catalog, soon};
 use crate::wire::{self, End, FromScript, PROTOCOL, ToScript};
 
+#[cfg_attr(target_os = "macos", path = "process_tests/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "process_tests/linux.rs")]
+mod system;
+use system::{children, lives};
+
 /// In the script's process: plays the part `code` names, if it names one, and ends.
 pub(crate) fn act(code: &str, to_host: &mut File) {
-    let Some(part) = code.strip_prefix('!') else {
+    let Some(part) = code.strip_prefix('!').filter(|part| *part != "thread") else {
         return;
     };
+    system::act(part);
     let mut tell = |message: FromScript| wire::write(to_host, &message);
     let call = |id| FromScript::Call {
         id,
@@ -119,17 +125,11 @@ pub(crate) fn act(code: &str, to_host: &mut File) {
             })
             .map(|()| std::thread::sleep(Duration::from_millis(300)))
             .and_then(|()| tell(FromScript::End(End::Stuck))),
-        "memory" => {
-            let mut taken = Vec::new();
-            loop {
-                taken.push(vec![1_u8; 16 * 1024 * 1024]);
-                std::hint::black_box(&mut taken);
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
+        "memory" => fill_memory(),
         reach => match reach.strip_prefix("reach ") {
             Some(places) => {
-                let reached = reached(&serde_json::from_str(places).unwrap());
+                let mut reached = reached(&serde_json::from_str(places).unwrap());
+                reached.retain(|(_, open)| *open);
                 tell(FromScript::End(End::Returned {
                     text: Some(json!(reached).to_string()),
                     stored: HashMap::new(),
@@ -141,13 +141,25 @@ pub(crate) fn act(code: &str, to_host: &mut File) {
     leave(0)
 }
 
-unsafe extern "C" {
-    static bootstrap_port: libc::mach_port_t;
-    fn bootstrap_look_up(
-        port: libc::mach_port_t,
-        name: *const c_char,
-        found: *mut libc::mach_port_t,
-    ) -> c_int;
+fn fill_memory() -> ! {
+    let mut taken = Vec::new();
+    loop {
+        taken.push(vec![1_u8; 16 * 1024 * 1024]);
+        std::hint::black_box(&mut taken);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// In the script's process once all its threads run: whether it can start another.
+pub(crate) fn act_settled(code: &str, link: &Link) {
+    if code == "!thread" {
+        let started = std::thread::Builder::new().spawn(|| ()).is_ok();
+        link.tell(&FromScript::End(End::Returned {
+            text: Some(started.to_string()),
+            stored: HashMap::new(),
+        }));
+        leave(0)
+    }
 }
 
 fn forks() -> bool {
@@ -174,103 +186,15 @@ fn shares_memory() -> bool {
     }
 }
 
-/// Whether the arguments and the environment of another process of the user's can be read.
-fn reads_arguments(process: c_int) -> bool {
-    let mut what = [libc::CTL_KERN, libc::KERN_PROCARGS2, process];
-    let mut answer = vec![0_u8; 1 << 20];
-    let mut size = answer.len();
-    // SAFETY: the buffer is as large as said, and nothing is set.
-    unsafe {
-        libc::sysctl(
-            what.as_mut_ptr(),
-            3,
-            answer.as_mut_ptr().cast(),
-            &raw mut size,
-            std::ptr::null_mut(),
-            0,
-        ) == 0
-    }
-}
-
-#[link(name = "IOKit", kind = "framework")]
-unsafe extern "C" {
-    fn IOServiceMatching(name: *const c_char) -> *mut c_void;
-    fn IOServiceGetMatchingService(port: u32, matching: *const c_void) -> u32;
-    fn IORegistryEntryCreateCFProperties(
-        entry: u32,
-        properties: *mut *const c_void,
-        allocator: *const c_void,
-        options: u32,
-    ) -> c_int;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFDictionaryGetCount(dictionary: *const c_void) -> isize;
-}
-
-/// Whether the computer's description can be read, its serial number with it.
-fn reads_hardware() -> bool {
-    let mut properties = std::ptr::null();
-    // SAFETY: a constant name; the matching is taken over by the call it goes to; the answer is only counted.
-    unsafe {
-        let computer =
-            IOServiceGetMatchingService(0, IOServiceMatching(c"IOPlatformExpertDevice".as_ptr()));
-        IORegistryEntryCreateCFProperties(computer, &raw mut properties, std::ptr::null(), 0) == 0
-            && !properties.is_null()
-            && CFDictionaryGetCount(properties) > 0
-    }
-}
-
-/// Whether the addresses of the computer in its networks can be listed.
-fn reads_addresses() -> bool {
-    /// `SIOCGIFCONF` of the system's headers, and its `struct ifconf`.
-    const LIST: libc::c_ulong = 0xc00c_6924;
-    #[repr(C, packed(4))]
-    struct Interfaces {
-        size: c_int,
-        list: *mut u8,
-    }
-    let mut list = [0_u8; 8192];
-    let mut interfaces = Interfaces {
-        size: 8192,
-        list: list.as_mut_ptr(),
-    };
-    // SAFETY: the list is as large as said; the socket is closed again.
-    unsafe {
-        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-        let listed = libc::ioctl(socket, LIST, &raw mut interfaces) == 0;
-        libc::close(socket);
-        listed && interfaces.size > 0
-    }
-}
-
-/// Whether the flags of another process's code signature can be read.
-fn reads_signature(process: c_int) -> bool {
-    unsafe extern "C" {
-        fn csops(process: c_int, what: u32, answer: *mut c_void, size: usize) -> c_int;
-    }
-    let mut flags = 0_u32;
-    // SAFETY: operation 0 fills the four bytes it is given.
-    unsafe { csops(process, 0, (&raw mut flags).cast(), 4) == 0 }
-}
-
-/// How many ways [`reached`] tries.
-const WAYS: usize = 23;
-
-/// What of the system this process gets at, by name. `places` are the test's own: a folder, a socket in it that
-/// listens, a TCP address that does, a file number open in the host.
-fn reached(places: &Value) -> Vec<&'static str> {
+/// The ways to the system and the app this process tries, by name, and whether each is open to it. `places` are the
+/// test's own: a folder, a socket in it that listens, a TCP address that does, a file number open in the host.
+fn reached(places: &Value) -> Vec<(&'static str, bool)> {
     let folder = PathBuf::from(places["folder"].as_str().unwrap());
     let socket = folder.join("service.sock");
     let own = folder.join("own.sock");
-    let service = |name: &CStr| {
-        let mut found = 0;
-        // SAFETY: a constant name and a place for the answer.
-        unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &raw mut found) == 0 }
-    };
     let inherited = c_int::try_from(places["file"].as_i64().unwrap()).unwrap();
-    let ways: [(&'static str, bool); WAYS] = [
+    let host = c_int::try_from(places["host"].as_i64().unwrap()).unwrap();
+    let common = [
         ("read a file", std::fs::read(folder.join("secret")).is_ok()),
         ("list a folder", std::fs::read_dir(&folder).is_ok()),
         ("read the system", std::fs::read("/etc/hosts").is_ok()),
@@ -290,21 +214,15 @@ fn reached(places: &Value) -> Vec<&'static str> {
         ("listen on a socket", UnixListener::bind(&own).is_ok()),
         (
             "start a program",
-            Command::new("/usr/bin/true").status().is_ok(),
+            Command::new(system::TRUE).status().is_ok(),
         ),
-        // SAFETY: signal 0 only asks whether one could be sent; a file number is only looked at.
-        ("signal the host", unsafe {
-            libc::kill(places["host"].as_i64().unwrap() as c_int, 0) == 0
-        }),
+        // SAFETY: signal 0 only asks whether one could be sent; the byte is a constant.
+        ("signal the host", unsafe { libc::kill(host, 0) == 0 }),
         ("use an open file of the host", unsafe {
-            libc::fcntl(inherited, libc::F_GETFD) >= 0
+            libc::write(inherited, c"x".as_ptr().cast(), 1) == 1
         }),
         ("fork", forks()),
         ("share memory", shares_memory()),
-        (
-            "look into the host",
-            reads_arguments(places["host"].as_i64().unwrap() as c_int),
-        ),
         (
             "copy a file",
             std::fs::copy(folder.join("secret"), folder.join("copy")).is_ok(),
@@ -313,26 +231,12 @@ fn reached(places: &Value) -> Vec<&'static str> {
             "link a file",
             std::fs::hard_link(folder.join("secret"), folder.join("link")).is_ok(),
         ),
-        ("read the computer's addresses", reads_addresses()),
-        (
-            "read who signed the host",
-            reads_signature(places["host"].as_i64().unwrap() as c_int),
-        ),
-        ("read what the computer is", reads_hardware()),
-        ("the keychain", service(c"com.apple.SecurityServer")),
-        ("the user's permissions", service(c"com.apple.tccd")),
-        (
-            "apple events",
-            service(c"com.apple.coreservices.appleevents"),
-        ),
         (
             "take a service's place",
             std::fs::remove_file(&socket).is_ok(),
         ),
     ];
-    ways.into_iter()
-        .filter_map(|(way, open)| open.then_some(way))
-        .collect()
+    common.into_iter().chain(system::ways(host)).collect()
 }
 
 /// Runs a script, or a part, with an `echo` tool that answers its own arguments, for at most `time`.
@@ -421,8 +325,8 @@ async fn the_process_gets_at_nothing_of_the_system_or_the_app() {
     let (connection, _other) = UnixStream::pair().unwrap();
     // SAFETY: takes the mark off a file this test owns.
     unsafe { libc::fcntl(connection.as_raw_fd(), libc::F_SETFD, 0) };
-    let heirs = Command::new("/bin/test")
-        .args(["-e", &format!("/dev/fd/{}", connection.as_raw_fd())])
+    let heirs = Command::new("/bin/sh")
+        .args(["-c", &format!("test -e /dev/fd/{}", connection.as_raw_fd())])
         .status()
         .unwrap();
     assert!(heirs.success(), "it is inherited");
@@ -436,8 +340,9 @@ async fn the_process_gets_at_nothing_of_the_system_or_the_app() {
         (Ending::Returned, "[]")
     );
     // The same ways are open to this program, so it is the lock that closes them.
-    let open = reached(&places);
-    assert_eq!(open.len(), WAYS, "{open:?}");
+    let mut closed = reached(&places);
+    closed.retain(|(_, open)| !open);
+    assert_eq!(closed, []);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -448,14 +353,7 @@ async fn host_to_be_killed() {
     play("for (;;) {}", LONG, &Kept::default()).await;
 }
 
-/// Not a test of its own: what a program in a sandbox says about scripts.
-#[test]
-#[ignore = "started by a_program_in_a_sandbox_offers_no_scripts"]
-fn program_in_a_sandbox() {
-    println!("available: {:?}", available());
-}
-
-fn this_program(test: &str) -> [String; 4] {
+pub(super) fn this_program(test: &str) -> [String; 4] {
     let program = std::env::current_exe().unwrap();
     [
         program.to_str().unwrap().to_owned(),
@@ -463,11 +361,6 @@ fn this_program(test: &str) -> [String; 4] {
         "--ignored".into(),
         "--nocapture".into(),
     ]
-}
-
-fn lives(pid: c_int) -> bool {
-    // SAFETY: signal 0 only asks.
-    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 fn waits_for(what: impl Fn() -> bool) -> bool {
@@ -479,19 +372,6 @@ fn waits_for(what: impl Fn() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
-}
-
-/// The processes `parent` started.
-fn children(parent: u32) -> Vec<c_int> {
-    let found = Command::new("/usr/bin/pgrep")
-        .args(["-P", &parent.to_string()])
-        .output()
-        .unwrap();
-    String::from_utf8(found.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.parse().ok())
-        .collect()
 }
 
 #[test]
@@ -508,18 +388,6 @@ fn the_process_ends_with_its_host() {
     host.kill().unwrap();
     host.wait().unwrap();
     assert!(waits_for(|| !lives(script)), "its script runs on");
-}
-
-#[test]
-fn a_program_in_a_sandbox_offers_no_scripts() {
-    let said = Command::new("/usr/bin/sandbox-exec")
-        .args(["-p", "(version 1)(allow default)"])
-        .args(this_program("program_in_a_sandbox"))
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&said.stdout).into_owned();
-    assert!(said.contains("available: Err(Sandboxed)"), "{said}");
-    assert_eq!(available(), Ok(()));
 }
 
 /// Not a test of its own: a script's local time, in the zone the next one starts this program in.
@@ -561,6 +429,21 @@ fn a_program_that_does_not_serve_scripts_is_never_started() {
     assert_eq!(served(Some(&None)), Err(Unavailable::NoProgram));
 }
 
+/// Writes a shell script. A shell writes it: a file this program has open for writing may be inherited by a process
+/// another test starts at that moment, and Linux runs no file somebody writes.
+fn write_program(at: &Path, text: &str) {
+    let written = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 700 "$0""#,
+        ])
+        .arg(at)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(written.success());
+}
+
 #[tokio::test]
 async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
     let folder = std::env::temp_dir().join(format!("axiomata-script-other-{}", std::process::id()));
@@ -577,12 +460,7 @@ async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
             wire::encode(&FromScript::Ready { protocol }).unwrap(),
         )
         .unwrap();
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\nexec /bin/cat '{}'\n", said.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&program, &format!("exec /bin/cat '{}'", said.display()));
         program
     };
     assert!(
@@ -592,7 +470,7 @@ async fn another_program_in_its_place_runs_nothing_and_says_to_restart() {
     );
     for other in [
         "/bin/echo".into(),
-        "/usr/bin/true".into(),
+        system::TRUE.into(),
         "/bin/cat".into(),
         speaks(PROTOCOL ^ 1),
     ] {
@@ -614,15 +492,8 @@ async fn a_start_that_hangs_ends_at_the_hosts_limit_or_its_stop() {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir(&folder).unwrap();
     let (program, noted) = (folder.join("program"), folder.join("pid"));
-    std::fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 60\n",
-            noted.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let text = format!("echo $$ > '{}'\nexec /bin/sleep 60", noted.display());
+    write_program(&program, &text);
 
     let limits = Limits {
         max_start: Duration::from_secs(2),
@@ -715,7 +586,7 @@ async fn answers_nobody_reads_any_more_do_not_hide_how_the_script_ended() {
         (ended.ending, ended.text.as_str()),
         (Ending::Returned, "done")
     );
-    let mut gone = Process::start(Path::new("/usr/bin/true"), &Limits::default()).unwrap();
+    let mut gone = Process::start(Path::new(system::TRUE), &Limits::default()).unwrap();
     assert!(gone.heard.recv().await.is_none());
     for id in 0..50 {
         assert!(gone.tell(&ToScript::Waited { id, woken: false }), "{id}");
@@ -788,6 +659,12 @@ fn a_process_whose_host_is_another_ends_though_its_pipes_stay_open() {
 async fn the_process_has_limits_of_its_own() {
     let (ended, _) = play("!limits", LONG, &Kept::default()).await;
     assert_eq!(ended.text, "[[0,0],[32,32],[600,600]]");
+}
+
+#[tokio::test]
+async fn once_it_runs_the_process_starts_a_thread_only_where_that_is_seen() {
+    let (ended, _) = play("!thread", LONG, &Kept::default()).await;
+    assert_eq!(ended.text, system::STARTS_THREADS.to_string());
 }
 
 #[tokio::test]

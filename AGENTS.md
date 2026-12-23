@@ -20,11 +20,12 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
 - `crates/axiomata-script` — scripts (`docs/plans/plugins.md`, `docs/plans/script-process.md`, Lirvel `companion.md`
   §8x): a model-written JavaScript or TypeScript (types stripped by oxc) run in QuickJS through `rquickjs`, each in a
   process of its own: the app's program started again (`serve_child`, first thing in `main`), which closes what it
-  inherited and locks itself in (`child.rs`, macOS only so far; no lock, no script) before it reads anything. The host
-  (`host.rs`) takes that process for hostile, checks all it sends, and ends it at a stop or the deadline. The only way
-  out is `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` yet (owner: back
-  once macOS and Linux are both locked in); limits on memory, calls, output and `wait`. Lirvel first; Glut's
-  `codemode.rs` moves onto it once Linux is done.
+  inherited and locks itself in (`child.rs`; one file per system in `platform/`: a sandbox on macOS, a list of allowed
+  system calls on Linux, x86_64 and aarch64; no lock, no script) before it reads anything. The host (`host.rs`) takes
+  that process for hostile, checks all it sends, and ends it at a stop or the deadline. The only way out is
+  `tools.<name>(args)` — every call a `Request` the host answers on its own path; no `RegExp` yet (it comes back as a
+  step of its own, plan F3); limits on memory, calls, output and `wait`. A change to it is tested on Linux too, with
+  both C libraries (below). Lirvel first; Glut's `codemode.rs` moves onto it next.
 - `crates/axiomata-plugin` — plugins (`docs/plans/plugins.md`): WebAssembly components with a WIT interface
   (`wit/plugin.wit`, `axiomata:plugin`; each app adds its world), fetched from a GitHub release, an HTTPS address or a
   folder, checked (manifest, SHA-256, imports against the rights asked for, exports), translated once into machine
@@ -69,6 +70,18 @@ cargo build && cargo fmt --check && cargo clippy --all-targets -- -D warnings &&
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 ```
+
+A change to `axiomata-script` runs its tests on Linux as well, here in Docker (the source is mounted read-only):
+
+```sh
+docker run --rm --init -v "$PWD":/w:ro -w /w -e CARGO_TARGET_DIR=/target rust:1-bookworm \
+  cargo test --locked -p axiomata-script
+docker run --rm --init -v "$PWD":/w:ro -w /w -e CARGO_TARGET_DIR=/target rust:1-alpine \
+  sh -c 'apk add --no-cache build-base && cargo test --locked -p axiomata-script'
+```
+
+On an ARM Mac that is Linux on ARM. The filter for x86_64 is tested on GitHub's machine, on every push to `main`
+(`.github/workflows/script-linux.yml`): look at its run after a push that touches the crate.
 
 The documentation is part of the gate (owner, 2026-12-21: the package is clean and professional from front to back).
 Every crate warns on `missing_docs` and clippy's `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`, which

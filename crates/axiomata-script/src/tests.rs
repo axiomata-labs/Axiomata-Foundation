@@ -169,7 +169,8 @@ async fn every_script_ends_at_its_deadline_and_at_a_stop() {
             scripts.spawn(async move {
                 let kept = Kept::default();
                 let started = Instant::now();
-                let wait = Duration::from_millis(300);
+                // Long enough for the first line, though far more processes than processors compute here.
+                let wait = Duration::from_secs(3);
                 let interrupt = if stopped {
                     soon()
                 } else {
@@ -177,7 +178,7 @@ async fn every_script_ends_at_its_deadline_and_at_a_stop() {
                 };
                 let stop = interrupt.stopper();
                 let stopping = tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                     stop.store(stopped, Ordering::SeqCst);
                 });
                 let script = Script::javascript(format!("store('k', 1); text('a'); {code}"));

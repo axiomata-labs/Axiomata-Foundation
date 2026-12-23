@@ -7,7 +7,7 @@
 //!   of every file it was started with, locks itself in — no file, no network, no other program — and only then reads
 //!   the script. When the script is stopped or its time is up the host ends that process, whatever the script does; a
 //!   crash of the engine ends the script and nothing else. Where the process cannot be locked in, no script runs
-//!   ([`available`]).
+//!   ([`available`]): it can on macOS, and on Linux on `x86_64` and `aarch64`.
 //! * **`QuickJS` through `rquickjs`**: the script is the body of an async function, so `await` and `return` work at the
 //!   top. TypeScript loses its types first (oxc). No Node, no `fetch`, no `require`, no file system, no timers but
 //!   `wait(seconds)` ([`Limits::max_wait`]), which the host may cut short ([`Nudge`]) — the only way out is
@@ -378,7 +378,7 @@ macro_rules! serve_child_in_tests {
     };
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod process_tests;
 #[cfg(test)]
 mod test_support;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::link::Link;
-use crate::wire::{self, FromScript, PROTOCOL, ToScript};
+use crate::wire::{self, End, FromScript, PROTOCOL, ToScript};
 use crate::{engine, platform};
 
 /// The first argument that makes the app's program a script's process.
@@ -31,9 +31,9 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     let locked = close_all_but(&[from_host.as_raw_fd(), to_host.as_raw_fd()])
         .map_err(|err| format!("its open files could not be closed: {err}"))
         .and_then(|()| before_a_runtime())
+        .and_then(|()| limit())
         .map(|()| learn_time_zone())
-        .and_then(|()| platform::lock_in())
-        .and_then(|()| let_go());
+        .and_then(|()| platform::lock_in());
     let ready = match locked {
         Ok(()) => FromScript::Ready { protocol: PROTOCOL },
         Err(why) => FromScript::Refused { why },
@@ -46,7 +46,7 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     let Ok(Some(ToScript::Start(start))) = wire::read(&mut from_host, usize::MAX) else {
         leave(1);
     };
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     crate::process_tests::act(&start.code, &mut to_host);
     let link = Arc::new(Link::new(to_host));
     let listening = Arc::clone(&link);
@@ -57,7 +57,18 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     else {
         leave(1);
     };
-    let end = runtime.block_on(engine::run(*start, Arc::clone(&link)));
+    let end = match runtime.block_on(engine::source(&start)) {
+        // Every thread it needs has started by now, and nothing of the script has run yet.
+        Ok(source) => match platform::no_more_threads() {
+            Ok(()) => {
+                #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+                crate::process_tests::act_settled(&start.code, &link);
+                runtime.block_on(engine::run(source, *start, Arc::clone(&link)))
+            }
+            Err(why) => End::Failed(format!("error: {why}")),
+        },
+        Err(end) => end,
+    };
     link.tell(&FromScript::End(end));
     leave(0)
 }
@@ -75,7 +86,7 @@ fn learn_time_zone() {
     unsafe extern "C" {
         fn tzset();
     }
-    let now: libc::time_t = 0;
+    let now = 0;
     // SAFETY: no other thread runs yet that could change the environment; both places are this function's own.
     unsafe {
         tzset();
@@ -84,9 +95,9 @@ fn learn_time_zone() {
     }
 }
 
-/// Gives up what the lock leaves: files and processor time beyond any script's need, an image of its memory after a
-/// crash, and the ways to the system's services and to a crash reporter of the app that come with every process.
-fn let_go() -> Result<(), String> {
+/// Gives up what the lock leaves: files and processor time beyond any script's need, and an image of its memory after
+/// a crash. Before the lock, as it may keep the process from its limits.
+fn limit() -> Result<(), String> {
     for (what, most) in [
         (libc::RLIMIT_CORE, 0),
         (libc::RLIMIT_NOFILE, 32),
@@ -106,7 +117,7 @@ fn let_go() -> Result<(), String> {
             return Err(format!("its limits could not be set: {err}"));
         }
     }
-    platform::give_up_ports()
+    Ok(())
 }
 
 /// Ends the process where it stands: nothing is taken apart, so nothing of the engine runs or fails any more.

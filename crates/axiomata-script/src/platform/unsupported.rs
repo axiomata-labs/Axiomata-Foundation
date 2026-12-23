@@ -1,6 +1,20 @@
-//! A system whose lock is not built: no script starts on it, so nothing here is ever reached but [`SUPPORTED`].
+//! A system whose lock is not built: no script starts on it, so nothing here is ever reached but [`supported`] and what
+//! [`crate::serve_child`] asks for.
 
-pub(crate) const SUPPORTED: bool = false;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+pub(crate) fn supported() -> bool {
+    false
+}
+
+pub(crate) fn program() -> Option<PathBuf> {
+    None
+}
+
+pub(crate) fn arguments() -> Vec<OsString> {
+    std::env::args_os().collect()
+}
 
 pub(crate) fn sandboxed() -> bool {
     false
@@ -10,7 +24,7 @@ pub(crate) fn lock_in() -> Result<(), String> {
     Err("it cannot be locked in on this system yet".to_owned())
 }
 
-pub(crate) fn give_up_ports() -> Result<(), String> {
+pub(crate) fn no_more_threads() -> Result<(), String> {
     Ok(())
 }
 

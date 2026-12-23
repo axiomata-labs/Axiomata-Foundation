@@ -38,7 +38,7 @@ pub(crate) const MAX_CALLS: usize = 1024;
 /// Messages read ahead of the host: few, as each may be large.
 const READ_AHEAD: usize = 4;
 
-/// This program, once it has called [`serve_child`]; its path is asked for then, as an update may move it later.
+/// This program, once it has called [`serve_child`]; what to start it by is noted then.
 static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Makes this program one that can run scripts: **the first thing in `main`**.
@@ -47,7 +47,7 @@ static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// says so. In a script's process, which is this program started again by [`run`], it does not return. In the app
 /// itself it only notes that it was called, and returns at once.
 pub fn serve_child() {
-    let mut arguments = std::env::args_os().skip(1);
+    let mut arguments = platform::arguments().into_iter().skip(1);
     if arguments
         .next()
         .is_some_and(|first| first == child::ARGUMENT)
@@ -55,8 +55,7 @@ pub fn serve_child() {
         let host = arguments.next().and_then(|pid| pid.to_str()?.parse().ok());
         child::serve(host);
     }
-    // Absolute, as the process starts in another folder.
-    PROGRAM.get_or_init(|| std::path::absolute(std::env::current_exe().ok()?).ok());
+    PROGRAM.get_or_init(platform::program);
 }
 
 /// Why no script can run in this program. More reasons may follow with more systems.
@@ -88,7 +87,7 @@ pub fn available() -> Result<(), Unavailable> {
 }
 
 fn program() -> Result<&'static PathBuf, Unavailable> {
-    if !platform::SUPPORTED {
+    if !platform::supported() {
         return Err(Unavailable::System);
     }
     let program = served(PROGRAM.get())?;
@@ -233,6 +232,12 @@ pub(crate) async fn ready(
     };
     match first {
         Some(FromScript::Ready { protocol }) if protocol == PROTOCOL => {
+            // Nothing else bounds the whole process's memory, and a system may hide processes from each other.
+            if platform::memory(process.child.id()).is_none() {
+                return Err(NotReady::Failed(
+                    "the memory of the script's process cannot be measured".into(),
+                ));
+            }
             Ok((process, interrupt.moved_on(since.elapsed())))
         }
         Some(FromScript::Refused { why }) => Err(NotReady::Failed(format!(

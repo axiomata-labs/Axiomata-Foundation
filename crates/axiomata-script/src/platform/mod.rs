@@ -1,12 +1,26 @@
 //! What a script's process and its host need of the system, in one file per system: each has all of it, so a system
 //! that lacks a part does not build rather than run scripts without it.
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::{SUPPORTED, give_up_ports, lock_in, memory, sandboxed};
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    path = "linux.rs"
+)]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )),
+    path = "unsupported.rs"
+)]
+mod system;
 
-#[cfg(not(target_os = "macos"))]
-mod unsupported;
-#[cfg(not(target_os = "macos"))]
-pub(crate) use unsupported::{SUPPORTED, give_up_ports, lock_in, memory, sandboxed};
+pub(crate) use system::{
+    arguments, lock_in, memory, no_more_threads, program, sandboxed, supported,
+};

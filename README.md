@@ -7,7 +7,7 @@ The crates the Axiomata apps share, [Glut](https://github.com/axiomata-labs/glut
 - **`axiomata-sources`** — what an app may read and do on the Mac, behind a fence: calendars and reminders
   (EventKit), files (Spotlight), mail (Mail.app), contacts, photos, iMessages, shortcuts and opening apps.
 - **`axiomata-script`** — scripts in JavaScript or TypeScript that reach the outside only through a host's tools:
-  QuickJS in a locked-in process of its own, with limits on memory, calls, output and time. macOS only so far.
+  QuickJS in a locked-in process of its own (macOS, and Linux on x86_64 and aarch64), with limits on memory, calls, output and time.
 
 - **`axiomata-plugin`** — plugins as WebAssembly components: fetched from a release, checked, translated once,
   run in wasmtime on a fresh instance per call with no rights but those the user granted. Hauch's plugins stand on

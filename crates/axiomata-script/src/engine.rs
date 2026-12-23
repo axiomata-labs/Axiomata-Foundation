@@ -144,14 +144,32 @@ const PRELUDE: &str = r#"
 })();
 "#;
 
-/// Runs the script of `start`; what it prints and asks for goes to `host`.
-pub(crate) async fn run(start: Start, host: Arc<Link>) -> End {
+/// The script of `start` as the source the engine runs, or the script's end if it is none. Removing the types of
+/// TypeScript takes a thread of its own; nothing after this does.
+pub(crate) async fn source(start: &Start) -> Result<String, End> {
+    // Wrapped before TypeScript is stripped: a `return` at the top is no valid program on its own. The script's
+    // first line stays line 1, so an error's line is the model's; whatever it throws reaches the host as an Error.
+    let source = format!(
+        "(async () => {{{}\n}})().catch((e) => {{ throw e instanceof Error ? e : new Error(__str(e)); }})",
+        start.code
+    );
+    if !start.typescript {
+        return Ok(source);
+    }
+    typescript::strip(source).await.map_err(|why| {
+        let why = format!("error: the TypeScript could not be read: {why}");
+        End::Failed(bounded(why, buffered(start.max_output_chars)).0)
+    })
+}
+
+/// Runs `source`, the script of `start`; what it prints and asks for goes to `host`.
+pub(crate) async fn run(source: String, start: Start, host: Arc<Link>) -> End {
     let activity = Arc::new(Activity::default());
     let most = buffered(start.max_output_chars);
     tokio::select! {
         // Biased: a script that can finish finishes before the watch looks again.
         biased;
-        end = finish(start, host, Arc::clone(&activity)) => match end {
+        end = finish(source, start, host, Arc::clone(&activity)) => match end {
             Ok((text, stored)) => End::Returned {
                 text: text.map(|text| bounded(text, most).0),
                 stored,
@@ -167,23 +185,13 @@ type Finished = (Option<String>, HashMap<String, String>);
 
 /// Runs the script to its end, or says why it could not: with the line the model reads.
 async fn finish(
+    source: String,
     start: Start,
     host: Arc<Link>,
     activity: Arc<Activity>,
 ) -> Result<Finished, String> {
     let could_not =
         |err: rquickjs::Error| format!("error: the script runtime could not start: {err}");
-    // Wrapped before TypeScript is stripped: a `return` at the top is no valid program on its own. The script's
-    // first line stays line 1, so an error's line is the model's; whatever it throws reaches the host as an Error.
-    let mut source = format!(
-        "(async () => {{{}\n}})().catch((e) => {{ throw e instanceof Error ? e : new Error(__str(e)); }})",
-        start.code
-    );
-    if start.typescript {
-        source = typescript::strip(source)
-            .await
-            .map_err(|why| format!("error: the TypeScript could not be read: {why}"))?;
-    }
     // Neither is ever taken apart: the process ends anyway, and the engine would crash it over whatever it leaked,
     // before the host heard how the script ended.
     let runtime = ManuallyDrop::new(AsyncRuntime::new().map_err(could_not)?);
