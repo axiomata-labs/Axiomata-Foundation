@@ -31,6 +31,7 @@ pub(crate) fn serve(host: Option<c_int>) -> ! {
     let locked = close_all_but(&[from_host.as_raw_fd(), to_host.as_raw_fd()])
         .map_err(|err| format!("its open files could not be closed: {err}"))
         .and_then(|()| before_a_runtime())
+        .map(|()| learn_time_zone())
         .and_then(|()| platform::lock_in())
         .and_then(|()| let_go());
     let ready = match locked {
@@ -66,6 +67,20 @@ fn before_a_runtime() -> Result<(), String> {
     match tokio::runtime::Handle::try_current() {
         Ok(_) => Err("`serve_child` must be called before the async runtime starts, not under `#[tokio::main]`".into()),
         Err(_) => Ok(()),
+    }
+}
+
+/// Has the C library read the user's time zone while files can still be read: a script's `Date` asks it for local time.
+fn learn_time_zone() {
+    unsafe extern "C" {
+        fn tzset();
+    }
+    let now: libc::time_t = 0;
+    // SAFETY: no other thread runs yet that could change the environment; both places are this function's own.
+    unsafe {
+        tzset();
+        let mut local: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&raw const now, &raw mut local);
     }
 }
 

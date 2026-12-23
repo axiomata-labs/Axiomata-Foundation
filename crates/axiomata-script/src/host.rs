@@ -259,10 +259,15 @@ pub(crate) struct Process {
 impl Process {
     pub(crate) fn start(program: &Path, limits: &Limits) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command.env_clear();
+        // The one thing of the environment a script may know: the zone its app tells the time in, if it has its own.
+        if let Some(zone) = std::env::var_os("TZ") {
+            command.env("TZ", zone);
+        }
+        let mut child = command
             .arg(child::ARGUMENT)
             .arg(OsString::from(std::process::id().to_string()))
-            .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

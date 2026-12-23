@@ -522,6 +522,39 @@ fn a_program_in_a_sandbox_offers_no_scripts() {
     assert_eq!(available(), Ok(()));
 }
 
+/// Not a test of its own: a script's local time, in the zone the next one starts this program in.
+#[tokio::test]
+#[ignore = "started by a_script_knows_the_local_time"]
+async fn script_in_another_zone() {
+    let (ended, _) = play(
+        "return new Date(0).getTimezoneOffset()",
+        LONG,
+        &Kept::default(),
+    )
+    .await;
+    println!("offset: {}", ended.text);
+}
+
+#[test]
+fn a_script_knows_the_local_time() {
+    // A zone that lies in a file, which a locked-in process can no longer read; a system without such files has the
+    // other way to write one.
+    let file = "/usr/share/zoneinfo/Asia/Tokyo";
+    let zone = if Path::new(file).exists() {
+        file
+    } else {
+        "JST-9"
+    };
+    let [program, arguments @ ..] = this_program("script_in_another_zone");
+    let said = Command::new(program)
+        .args(arguments)
+        .env("TZ", zone)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert!(said.contains("offset: -540"), "{said}");
+}
+
 #[test]
 fn a_program_that_does_not_serve_scripts_is_never_started() {
     assert_eq!(served(None), Err(Unavailable::NotServed));
