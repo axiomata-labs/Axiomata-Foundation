@@ -8,7 +8,7 @@ description = "Which project a session belongs to: the folder it is started in o
 
 [dependencies]
 # Git's small files are read through its guard: bounded, regular files only, no link out of the folder.
-axiomata-files = { path = "../axiomata-files" }
+axiomata-files = { version = "0.1.1", path = "../axiomata-files" }
 serde.workspace = true
 thiserror.workspace = true
 

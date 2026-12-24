@@ -530,6 +530,39 @@ fn a_write_into_a_new_place_gets_its_folders_on_a_strict_root() {
 }
 
 #[test]
+#[allow(deprecated)]
+fn the_deprecated_way_makes_one_folder_under_the_root_and_leaves_the_rest() {
+    let fx = Fixture::new();
+    let root = fx.root(LinkPolicy::Strict);
+    ensure_top_level_dir(&root, "Mail/topics.md").unwrap();
+    assert!(fx.dir.join("Mail").is_dir());
+    ensure_top_level_dir(&root, "Mail/topics.md").unwrap();
+    ensure_top_level_dir(&root, "Brand/New/deep.md").unwrap();
+    assert!(!fx.dir.join("Brand").exists());
+    ensure_top_level_dir(&root, "root.md").unwrap();
+    ensure_top_level_dir(&root, "./root.md").unwrap();
+    for rel in ["../Escape/x.md", "/etc/Escape/x.md", ".git/x", ".GIT/x"] {
+        assert_eq!(kind(ensure_top_level_dir(&root, rel)), "Refused", "{rel}");
+    }
+    assert!(!fx.dir.join(".git").exists());
+
+    // What already has the name is the write's to judge, and no link is followed to make a folder.
+    let outside = temp_dir("axiomata-files-outside");
+    std::os::unix::fs::symlink(outside.join("new"), fx.dir.join("linked")).unwrap();
+    fs::write(fx.dir.join("file"), "x").unwrap();
+    ensure_top_level_dir(&root, "linked/x.md").unwrap();
+    ensure_top_level_dir(&root, "file/x.md").unwrap();
+    assert!(!outside.join("new").exists());
+    fs::remove_dir_all(outside).unwrap();
+
+    // A single picked file's folder was never granted.
+    fs::write(fx.dir.join("picked.md"), "x").unwrap();
+    let picked = Root::single_file(&fx.dir.join("picked.md")).unwrap();
+    ensure_top_level_dir(&picked, "Beside/x.md").unwrap();
+    assert!(!fx.dir.join("Beside").exists());
+}
+
+#[test]
 fn reads_an_image_and_refuses_unknown_types_before_touching_disk() {
     use base64::Engine as _;
     let fx = Fixture::new();

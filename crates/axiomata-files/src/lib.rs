@@ -35,6 +35,8 @@ pub use dir::{
     make_dir, make_dirs, make_parent_dirs, rename_entry,
 };
 pub use error::FilesError;
+#[allow(deprecated)] // Still offered to who used it in 0.1.0.
+pub use file::ensure_top_level_dir;
 pub use file::{
     AUDIO_TYPES, Audio, IMAGE_TYPES, Image, LARGE_FILE_BYTES, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES,
     MAX_READ_BYTES, MAX_WRITE_BYTES, TextFile, Version, audio_mime, create_text, current_version,

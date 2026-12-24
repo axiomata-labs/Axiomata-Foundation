@@ -15,9 +15,10 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::dir::make_dirs;
 use crate::error::{FilesError, io, refused};
 use crate::pinned;
-use crate::root::Root;
+use crate::root::{Root, validate_components};
 
 /// Largest file the editor reads at all.
 pub const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
@@ -296,6 +297,35 @@ fn encode_image(rel: &str, mime: &'static str, bytes: &[u8]) -> Image {
         mime,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     }
+}
+
+/// Makes the folder `rel` lies in, if it is missing and lies directly under the root. A deeper missing folder, one
+/// already there, anything else under its name and a single picked file's root are left to the write that follows:
+/// `Ok` says nothing about whether `rel` may be written.
+///
+/// Since 0.1.1 the folder is made through the pinned walk of [`make_dirs`], which makes none for version-control data.
+///
+/// # Errors
+///
+/// [`FilesError::Refused`] for an absolute path or `..`, and where the missing folder would be version-control data
+/// (`.git`); otherwise as [`make_dirs`].
+#[deprecated(
+    since = "0.1.1",
+    note = "use `make_parent_dirs`, which makes every missing folder"
+)]
+pub fn ensure_top_level_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
+    validate_components(Path::new(rel))?;
+    let Some(parent) = Path::new(rel).parent().and_then(Path::to_str) else {
+        return Ok(());
+    };
+    let one_level = Path::new(parent).components().count() == 1;
+    if !one_level || root.only_file().is_some() {
+        return Ok(());
+    }
+    if fs::symlink_metadata(root.path().join(parent)).is_ok() {
+        return Ok(());
+    }
+    make_dirs(root, parent)
 }
 
 /// The raster images the file service reads as pictures, `(extension, MIME type)`: the types the app's Markdown
