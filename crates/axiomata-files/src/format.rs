@@ -371,12 +371,8 @@ fn run_step(
 ) -> Result<Result<String, String>, FilesError> {
     let mut command = Command::new(program);
     crate::toolenv::apply(&mut command, search);
-    match crate::toolenv::toolchain(program, cwd) {
-        Ok(Some(name)) => {
-            command.env(crate::toolenv::RUSTUP_TOOLCHAIN, name);
-        }
-        Ok(None) => {}
-        Err(why) => return Ok(Err(why)),
+    if let Err(why) = crate::toolenv::set_toolchain(&mut command, program, cwd) {
+        return Ok(Err(why));
     }
     command
         .args(args)
@@ -785,9 +781,11 @@ mod tests {
         };
         let file = root.path().join("rust-toolchain.toml");
         std::fs::write(&file, "[toolchain]\nchannel = 'nightly'\n").unwrap();
+        // The tests can be run by rustup, which names its own.
+        let told = std::env::var("RUSTUP_TOOLCHAIN").unwrap_or("nightly".into());
         let ran = run();
         assert!(
-            matches!(&ran, Formatted::Done { text, .. } if text.trim() == "ran nightly"),
+            matches!(&ran, Formatted::Done { text, .. } if text.trim() == format!("ran {told}")),
             "{ran:?}"
         );
         std::fs::write(&file, "[toolchain]\npath = 'tc'\n").unwrap();

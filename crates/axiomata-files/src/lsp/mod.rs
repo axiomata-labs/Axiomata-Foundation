@@ -556,7 +556,10 @@ impl LspHost {
         if let Some(running) = lock(&self.inner).started(&key, page) {
             return Ok(running);
         }
-        let named = crate::toolenv::toolchain(&program, root.path()).map_err(|reason| {
+        // Made before any other server is ended for it: it may be refused.
+        let mut command = Command::new(&program);
+        crate::toolenv::apply(&mut command, &self.search);
+        crate::toolenv::set_toolchain(&mut command, &program, root.path()).map_err(|reason| {
             FilesError::Refused {
                 path: root.path().to_path_buf(),
                 reason,
@@ -611,11 +614,6 @@ impl LspHost {
         drop(inner);
         let home = paths::home();
         let toolchain = servers::toolchain_roots(server, &program, &self.search, home.as_deref());
-        let mut command = Command::new(&program);
-        crate::toolenv::apply(&mut command, &self.search);
-        if let Some(named) = named {
-            command.env(crate::toolenv::RUSTUP_TOOLCHAIN, named);
-        }
         // The question can outlast a shutdown's wait: nothing starts after it then.
         if lock(&self.inner).closed {
             return Err(shut_down(root));

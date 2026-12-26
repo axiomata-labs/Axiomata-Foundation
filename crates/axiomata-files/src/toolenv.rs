@@ -30,6 +30,8 @@ const KEPT: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
     RUSTUP_TOOLCHAIN,
+    // Who turned it off wants no project to have a toolchain downloaded.
+    "RUSTUP_AUTO_INSTALL",
     // Python
     "VIRTUAL_ENV",
     "CONDA_PREFIX",
@@ -180,7 +182,26 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
 }
 
 /// The variable by which rustup is told a toolchain; it then reads no file for one.
-pub(crate) const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
+const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
+
+/// Tells `command`, which starts `program` in the folder `cwd` and has its environment already, the toolchain the
+/// project names ([`toolchain`]). One the app was started with counts before it, as it does for rustup; one the user set
+/// for a folder (`rustup override set`) does not.
+///
+/// # Errors
+///
+/// As [`toolchain`].
+pub(crate) fn set_toolchain(
+    command: &mut Command,
+    program: &Path,
+    cwd: &Path,
+) -> Result<(), String> {
+    let named = toolchain(program, cwd)?;
+    if let Some(named) = named.filter(|_| std::env::var_os(RUSTUP_TOOLCHAIN).is_none()) {
+        command.env(RUSTUP_TOOLCHAIN, named);
+    }
+    Ok(())
+}
 
 /// The toolchain to tell `program` in [`RUSTUP_TOOLCHAIN`] when it is started in the folder `cwd`, if any: the one the
 /// project names in its `rust-toolchain.toml`.
@@ -193,7 +214,7 @@ pub(crate) const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 /// # Errors
 ///
 /// Why the program may not be started: the file names no toolchain by a name alone.
-pub(crate) fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
+fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
     const RUST: [&str; 4] = ["cargo", "rust-analyzer", "rustc", "rustfmt"];
     const FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 
