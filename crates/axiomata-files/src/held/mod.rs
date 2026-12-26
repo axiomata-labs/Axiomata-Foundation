@@ -128,7 +128,7 @@ pub enum Why {
     OtherVolume,
     /// The name is not one entry's own: a path, `.` or `..`; on Windows also a short name, a stream, a device.
     Alias,
-    /// Anything else; [`Fault::source`] says it.
+    /// Anything else; [`Fault::source`] says it. A reason may get a name of its own here later.
     Other,
 }
 
@@ -236,6 +236,11 @@ impl Dir {
         self.0.create_new(name)
     }
 
+    /// [`create_new`](Self::create_new), for its owner alone.
+    pub(crate) fn create_new_private(&self, name: &OsStr) -> Result<File> {
+        self.0.create_new_private(name)
+    }
+
     /// What `name` is, a link itself.
     ///
     /// # Errors
@@ -336,7 +341,8 @@ impl Dir {
     }
 
     /// Opens `name`, whatever it is and a link itself, and keeps it where it is for as long as the file is open:
-    /// neither it nor a folder it lies in can be renamed or removed meanwhile. Others may read and write it.
+    /// neither it nor a folder it lies in can be renamed or removed meanwhile. Others may read and write it, and so turn
+    /// an empty folder into a junction where it stands. For the folders around it, that is how NTFS does it.
     ///
     /// # Errors
     ///
@@ -360,6 +366,19 @@ impl std::os::windows::io::AsHandle for Dir {
     fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
         self.0.0.as_handle()
     }
+}
+
+/// Makes the folder at `path`, with those above it, where it is missing, and gives it and everything in it to the user
+/// this process runs as and to the system alone, whatever the folder above allows others: for what an app must be able
+/// to trust, such as code it loads. On macOS and Linux that is the mode `0700`.
+///
+/// # Errors
+///
+/// [`Why::NotPlain`] where a link or a file is in its place; [`Why::Other`] where the folder belongs to another user, or
+/// its access cannot be changed; see [`Why`] for the rest.
+#[cfg(windows)]
+pub fn make_private_dir(path: &Path) -> Result<()> {
+    imp::make_private_dir(path)
 }
 
 /// What the open `file` is.

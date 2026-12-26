@@ -427,8 +427,10 @@ pub(crate) fn find_program(program: &str, search: &[PathBuf]) -> Option<PathBuf>
         // Relative paths would depend on the working directory; not accepted.
         return None;
     }
+    // Nor a folder that depends on it.
     search
         .iter()
+        .filter(|dir| dir.is_absolute())
         .flat_map(|dir| file_names(program).map(|name| dir.join(name)))
         .find(|p| is_executable(p))
 }
@@ -666,6 +668,26 @@ mod windows_tests {
     use super::*;
 
     #[test]
+    fn the_search_path_adds_where_windows_keeps_a_user_s_programs() {
+        let dirs = search_path(
+            Some(std::ffi::OsStr::new(r"C:\Windows;C:\tools")),
+            Some(Path::new(r"C:\Users\me")),
+        );
+        let home = Path::new(r"C:\Users\me");
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from(r"C:\Windows"),
+                PathBuf::from(r"C:\tools"),
+                home.join(".cargo/bin"),
+                home.join(".local/bin"),
+                home.join("AppData/Roaming/npm"),
+                home.join("AppData/Local/nvim-data/mason/bin"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_program_is_found_by_the_endings_windows_starts() {
         let dir =
             std::env::temp_dir().join(format!("axiomata-files-programs-{}", std::process::id()));
@@ -683,6 +705,10 @@ mod windows_tests {
         );
         for none in ["script", r"..\tool", "C:tool", "./tool"] {
             assert_eq!(find_program(none, &search), None, "{none}");
+        }
+        // A folder that depends on where the app stands is none.
+        for relative in ["", ".", r"\", "C:"] {
+            assert_eq!(find_program("cmd", &[relative.into()]), None);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

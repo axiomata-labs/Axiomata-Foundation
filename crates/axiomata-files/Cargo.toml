@@ -1,6 +1,6 @@
 [package]
 name = "axiomata-files"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -37,6 +37,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
+
+[package.metadata.docs.rs]
+# `held` has items of its own on Windows.
+default-target = "x86_64-unknown-linux-gnu"
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 
 # The documentation lints of the other crates; the rest of clippy's pedantic group is not yet applied here.
 [lints.rust]

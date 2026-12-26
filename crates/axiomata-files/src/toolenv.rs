@@ -126,7 +126,8 @@ fn windows_folder() -> PathBuf {
 const KEPT_PREFIXES: &[&str] = &["LC_", "XDG_", "SSL_CERT_", "__CF"];
 
 /// The environment for a tool: the kept part of `ambient`, and `PATH` made of
-/// `search` followed by the system's own folders.
+/// `search` followed by the system's own folders. On Windows it also keeps programs from being looked for in the
+/// current folder.
 pub fn tool_env_from<I>(ambient: I, search: &[PathBuf]) -> Vec<(OsString, OsString)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
@@ -142,8 +143,17 @@ where
             })
         })
         .collect();
-    // The system's own folders last: a script's `cat`, `sh` or `env` must be found.
-    let mut path: Vec<PathBuf> = search.to_vec();
+    // Windows looks for a program in the current folder first, and that is the project's: a `node.cmd` in it would run
+    // in place of the real one as soon as a tool's own `.cmd` file asks for `node`.
+    #[cfg(windows)]
+    env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+    // The system's own folders last: a script's `cat`, `sh` or `env` must be found. A folder that is not a whole path
+    // would be one in the project.
+    let mut path: Vec<PathBuf> = search
+        .iter()
+        .filter(|dir| dir.is_absolute())
+        .cloned()
+        .collect();
     for dir in system_path() {
         if !path.contains(&dir) {
             path.push(dir);
@@ -166,6 +176,30 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
     command
         .env_clear()
         .envs(tool_env_from(std::env::vars_os(), search));
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_gets_this_environment_and_nothing_of_the_app_s() {
+        // Cargo sets it for every test, and no tool is to get it.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/c", "set"]);
+            command
+        } else {
+            Command::new("env")
+        };
+        apply(&mut command, &[]);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("PATH="), "{text}");
+        assert!(!text.contains("CARGO_MANIFEST_DIR"), "{text}");
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -194,6 +228,10 @@ mod tests {
         let search = vec![
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/bin"),
+            // The project's own folders, whatever they hold.
+            PathBuf::from(""),
+            PathBuf::from("."),
+            PathBuf::from("node_modules/.bin"),
         ];
         let env = tool_env_from(ambient, &search);
         let keys: Vec<&str> = env.iter().map(|(k, _)| k.to_str().unwrap()).collect();
@@ -227,7 +265,13 @@ mod windows_tests {
         let keys: Vec<&str> = env.iter().map(|(key, _)| key.to_str().unwrap()).collect();
         assert_eq!(
             keys,
-            ["SystemRoot", "ProgramFiles(x86)", "cargo_home", "PATH"]
+            [
+                "SystemRoot",
+                "ProgramFiles(x86)",
+                "cargo_home",
+                "NoDefaultCurrentDirectoryInExePath",
+                "PATH"
+            ]
         );
         let path = env.last().unwrap().1.to_str().unwrap();
         assert!(

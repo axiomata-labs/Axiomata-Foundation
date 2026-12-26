@@ -83,8 +83,9 @@ pub(crate) fn open_read(root: &Root, rel: &str, target: &Path) -> Result<File, F
 /// both relative to the pinned parent. The temp file is created as a new one,
 /// so a leftover or planted entry at its name fails the write instead of
 /// being followed or reused. An existing target's access (its permission
-/// bits, on Windows its access list) is given to the temp file first, so a
-/// script keeps its `+x`.
+/// bits, on Windows its access list) is given to the temp file before the
+/// content, so a script keeps its `+x`; until then the temp file is its
+/// owner's alone, so nobody who may not read the target holds it open.
 pub(crate) fn replace(
     root: &Root,
     rel: &str,
@@ -97,7 +98,13 @@ pub(crate) fn replace(
     let mut tmp_name = OsString::from(".");
     tmp_name.push(name);
     tmp_name.push(TMP_SUFFIX);
-    let mut file = dir.create_new(&tmp_name).map_err(fault(rel, target))?;
+    let there = dir.stat(name).is_ok_and(|stat| stat.kind == Kind::File);
+    let mut file = if there {
+        dir.create_new_private(&tmp_name)
+    } else {
+        dir.create_new(&tmp_name)
+    }
+    .map_err(fault(rel, target))?;
 
     let written = (|| -> Result<(), FilesError> {
         dir.keep_access(name, &file).map_err(fault(rel, target))?;
@@ -109,7 +116,17 @@ pub(crate) fn replace(
             .map_err(fault(rel, target))
     })();
     if written.is_err() {
-        // The temp file is ours: this call created it.
+        // The temp file is ours: this call created it. Not every file system of Windows removes a read-only one.
+        #[cfg(windows)]
+        if let Ok(meta) = file.metadata() {
+            let mut permissions = meta.permissions();
+            #[allow(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows knows no others' bits"
+            )]
+            permissions.set_readonly(false);
+            let _ = file.set_permissions(permissions);
+        }
         let _ = dir.remove_file(&tmp_name);
     }
     written

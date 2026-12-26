@@ -254,6 +254,45 @@ fn a_link_is_read_and_copied_as_it_is_written() {
 }
 
 #[test]
+fn a_link_to_nothing_holds_its_name() {
+    let folder = Folder::new();
+    fs::create_dir(folder.at("dir")).unwrap();
+    symlink(folder.at("outside"), folder.at("dir/link")).unwrap();
+    let dir = folder.held().open_dir(n("dir")).unwrap();
+    assert_eq!(why(dir.create_new(n("link"))), Why::Exists);
+    assert_eq!(why(dir.create_new_private(n("link"))), Why::Exists);
+    assert_eq!(why(dir.make_dir(n("link"))), Why::Exists);
+    // Refused as a link, not taken for a file that is missing.
+    assert_eq!(why(dir.open_file(n("link"))), Why::NotPlain);
+    assert_eq!(why(dir.open_dir(n("link"))), Why::NotPlain);
+    assert!(!folder.at("outside").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_opened_without_waiting_and_told_apart() {
+    let folder = Folder::new();
+    let made = std::process::Command::new("mkfifo")
+        .arg(folder.at("pipe"))
+        .status();
+    assert!(made.unwrap().success());
+    let dir = folder.held();
+    assert_eq!(dir.stat(n("pipe")).unwrap().kind, Kind::Other);
+    let pipe = dir.open_file(n("pipe")).unwrap();
+    assert_eq!(stat_of(&pipe).unwrap().kind, Kind::Other);
+    assert_eq!(why(dir.hard_link(n("pipe"), &dir, n("new"))), Why::NotPlain);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_file_is_its_owner_s_alone_from_the_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = Folder::new();
+    let file = folder.held().create_new_private(n("mine")).unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
 fn removing_takes_the_entry_itself() {
     let folder = Folder::new();
     fs::create_dir_all(folder.at("full/inner")).unwrap();

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use axiomata_files::{LinkPolicy, Root, read_text};
+use axiomata_files::{LinkPolicy, Root, read_text, resolve_here};
 
 /// A repository's folder, or the file that names it, at the top of a working tree.
 const DOT_GIT: &str = ".git";
@@ -47,7 +47,7 @@ pub(crate) fn tree_around(folder: &Path) -> Option<Tree> {
 fn tree_of(folder: &Path, nested: usize) -> Option<Tree> {
     for top in folder.ancestors() {
         let git = top.join(DOT_GIT);
-        let Ok(found) = fs::metadata(&git) else {
+        let Ok(found) = resolve_here(top, Path::new(DOT_GIT)).and_then(fs::metadata) else {
             continue;
         };
         if found.is_dir() && is_repository(&git) {
@@ -146,9 +146,9 @@ fn main_of_submodule(top: &Path, worktree: &Worktree) -> PathBuf {
     top.strip_prefix(&worktree.top)
         .map(|inside| worktree.main.join(inside))
         .ok()
-        .filter(|there| there.join(DOT_GIT).exists())
         // No link in the main folder leads out of it.
-        .filter(|there| there.canonicalize().is_ok_and(|real| real == *there))
+        .filter(|there| resolve_here(&worktree.main, there).is_ok_and(|real| real == *there))
+        .filter(|there| resolve_here(there, Path::new(DOT_GIT)).is_ok())
         .unwrap_or_else(|| worktree.main.clone())
 }
 
@@ -156,14 +156,16 @@ fn main_of_submodule(top: &Path, worktree: &Worktree) -> PathBuf {
 fn is_repository(dir: &Path) -> bool {
     // `HEAD` may be a symbolic link to a branch not born yet, so it only has to be there.
     fs::symlink_metadata(dir.join("HEAD")).is_ok()
-        && dir.join("objects").is_dir()
-        && dir.join("refs").is_dir()
+        && ["objects", "refs"]
+            .iter()
+            .all(|part| resolve_here(dir, Path::new(part)).is_ok_and(|part| part.is_dir()))
 }
 
-/// The path git wrote as `text` into a file in `dir`, its links resolved; `None` where nothing is there.
+/// The path git wrote as `text` into a file in `dir`, its links resolved; `None` where nothing is there. The text is
+/// anyone's: one that names another machine is not looked up.
 fn resolved(dir: &Path, text: &str) -> Option<PathBuf> {
     (!text.is_empty())
-        .then(|| dir.join(text).canonicalize().ok())
+        .then(|| resolve_here(dir, Path::new(text)).ok())
         .flatten()
 }
 
@@ -259,6 +261,31 @@ mod tests {
         scratch.write("forged/worktrees/record/commondir", "../../../main/.git\n");
         scratch.write("forged/worktrees/record/gitdir", "../../.git\n");
         assert_eq!(scratch.main_of("forged"), Some(scratch.path("forged")));
+    }
+
+    /// Nothing here may ask for the other machine: the name cannot be one, and to be told so takes Windows seconds.
+    #[cfg(windows)]
+    #[test]
+    fn no_file_of_git_s_sends_the_search_to_another_machine() {
+        let scratch = Scratch::new("away");
+        let away = r"\\axiomata.invalid\share";
+        let started = std::time::Instant::now();
+        for named in [away, "//axiomata.invalid/share/x", r"\\.\pipe\x"] {
+            scratch.write("tree/.git", &format!("gitdir: {named}\n"));
+            assert_eq!(scratch.main_of("tree"), Some(scratch.path("tree")));
+        }
+        scratch.worktree();
+        let record = "main/.git/worktrees/tree";
+        for part in ["commondir", "gitdir"] {
+            scratch.worktree();
+            scratch.write(&format!("{record}/{part}"), &format!("{away}\n"));
+            assert_eq!(scratch.main_of("tree"), Some(scratch.path("tree")));
+        }
+        // A link does no more.
+        fs::create_dir_all(scratch.path("linked")).unwrap();
+        std::os::windows::fs::symlink_dir(away, scratch.path("linked/.git")).unwrap();
+        assert_eq!(scratch.main_of("linked"), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

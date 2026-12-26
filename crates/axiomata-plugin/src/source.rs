@@ -356,34 +356,43 @@ fn folder(text: &str) -> Result<PathBuf> {
     };
     let path =
         std::path::absolute(&written).map_err(|err| Error::Source(format!("{text}: {err}")))?;
-    // Before the path is looked up: for a folder on another machine Windows would log on there.
-    #[cfg(windows)]
-    if !on_a_drive(&path) {
-        return Err(Error::Source(format!("{text}: not a folder on a drive")));
-    }
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    #[cfg(windows)]
-    let path = without_prefix(path);
-    Ok(path)
+    here(text, path)
 }
 
+/// `path` with its links resolved, where it exists.
+#[cfg(unix)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "on Windows not every folder is taken"
+)]
+fn here(_text: &str, path: PathBuf) -> Result<PathBuf> {
+    Ok(std::fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// `path` with its links resolved, where it exists, written `C:\…`; not a folder on another machine, which Windows
+/// would log on to when it looks the path up. Nor one that only a letter of this machine stands for.
 #[cfg(windows)]
-fn on_a_drive(path: &Path) -> bool {
+fn here(text: &str, path: PathBuf) -> Result<PathBuf> {
     use std::path::{Component, Prefix};
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    )
-}
 
-/// Windows writes a resolved path `\\?\C:\…`; the user and other programs know it as `C:\…`.
-#[cfg(windows)]
-fn without_prefix(path: PathBuf) -> PathBuf {
-    path.to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-        .map(PathBuf::from)
-        .filter(|path| on_a_drive(path))
-        .unwrap_or(path)
+    let refused = || Error::Source(format!("{text}: not a folder on a drive of this computer"));
+    let on_a_drive = |path: &Path| {
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    };
+    if !on_a_drive(&path) {
+        return Err(refused());
+    }
+    let path = match axiomata_files::resolve_here(&path, &path) {
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return Err(refused()),
+        found => found.unwrap_or(path),
+    };
+    if !on_a_drive(&path) {
+        return Err(refused());
+    }
+    Ok(axiomata_files::path_for_programs(&path).into_owned())
 }
 
 fn home() -> Result<PathBuf> {
@@ -420,6 +429,12 @@ mod tests {
         ] {
             assert!(Source::parse(other).is_err(), "{other}");
         }
+        // Nor by a link, which is not followed there: the name cannot be a machine, and to be told so takes seconds.
+        let away = dir.join("away");
+        std::os::windows::fs::symlink_dir(r"\\axiomata.invalid\share", &away).unwrap();
+        let started = std::time::Instant::now();
+        assert!(Source::parse(away.to_str().unwrap()).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

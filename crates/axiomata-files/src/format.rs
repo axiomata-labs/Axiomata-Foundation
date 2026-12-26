@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::error::FilesError;
+use crate::lsp::group::Group;
 use crate::lsp::servers::{Override, Overrides, find_program};
 use crate::paths;
 use crate::root::Root;
@@ -342,7 +343,7 @@ pub fn format(
                 ]
             })
             .collect();
-        match run_step(&program, &args, &cwd, &current, search)? {
+        match run_step(&program, &args, &cwd, &current, search, FORMAT_TIMEOUT)? {
             Ok(out) => current = out,
             Err(message) => {
                 return Ok(Formatted::Failed {
@@ -366,27 +367,29 @@ fn run_step(
     cwd: &Path,
     input: &str,
     search: &[PathBuf],
+    limit: Duration,
 ) -> Result<Result<String, String>, FilesError> {
     let mut command = Command::new(program);
     crate::toolenv::apply(&mut command, search);
-    let mut child = command
+    command
         .args(args)
         .current_dir(paths::path_for_programs(cwd))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| FilesError::Io {
-            path: program.to_path_buf(),
-            source,
-        })?;
+        .stderr(Stdio::piped());
+    let failed = |source| FilesError::Io {
+        path: program.to_path_buf(),
+        source,
+    };
+    // With what it starts: a formatter is often a wrapper, and what that leaves running would hold the output open.
+    let mut child = Group::spawn(&mut command).map_err(failed)?;
     // Written and read on threads of their own: a formatter may write before it has read everything.
-    let mut stdin = child.stdin.take().expect("piped");
+    let mut stdin = child.take_stdin().expect("piped");
     let input = input.to_string();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
-    let stdout = child.stdout.take().expect("piped");
+    let stdout = child.take_stdout().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut stdout = stdout;
         let mut out = Vec::new();
@@ -397,36 +400,28 @@ fn run_step(
         let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         out
     });
-    let stderr = child.stderr.take().expect("piped");
+    let stderr = child.take_stderr().expect("piped");
     let errors = std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = stderr.take(64 * 1024).read_to_end(&mut out);
         out
     });
     let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|source| FilesError::Io {
-            path: program.to_path_buf(),
-            source,
-        })? {
-            break Some(status);
-        }
-        if started.elapsed() > FORMAT_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
+    let mut in_time = true;
+    while !child.has_exited() {
+        if started.elapsed() > limit {
+            in_time = false;
+            break;
         }
         std::thread::sleep(Duration::from_millis(10));
-    };
+    }
+    let status = child.end().map_err(failed)?;
     let _ = writer.join();
     let out = reader.join().unwrap_or_default();
     let err = String::from_utf8_lossy(&errors.join().unwrap_or_default()).into_owned();
-    let Some(status) = status else {
-        return Ok(Err(format!(
-            "took longer than {} s",
-            FORMAT_TIMEOUT.as_secs()
-        )));
-    };
+    if !in_time {
+        return Ok(Err(format!("took longer than {} s", limit.as_secs())));
+    }
     if !status.success() {
         let message: String = err.trim().chars().take(MAX_ERROR_CHARS).collect();
         return Ok(Err(if message.is_empty() {
@@ -439,6 +434,13 @@ fn run_step(
         return Ok(Err("its output is larger than the editor takes".into()));
     }
     Ok(String::from_utf8(out).map_err(|_| "its output is not UTF-8".to_string()))
+}
+
+/// Where `file` really is, if that is a regular file; a link to another machine is not followed.
+fn plain_file(file: &Path, root: &Path) -> Option<PathBuf> {
+    paths::resolve_here(root, file)
+        .ok()
+        .filter(|real| real.is_file())
 }
 
 /// Prettier's configuration for `file`, looked for from its folder up to
@@ -457,13 +459,13 @@ fn prettier_config(file: &Path, root: &Path) -> Vec<String> {
         }
         for name in PRETTIER_CONFIGS {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if plain_file(&candidate, root).is_some() {
                 return config(&candidate);
             }
         }
         let package = dir.join("package.json");
-        let has_key = std::fs::read_to_string(&package)
-            .ok()
+        let has_key = plain_file(&package, root)
+            .and_then(|package| std::fs::read_to_string(package).ok())
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .is_some_and(|json| json.get("prettier").is_some());
         if has_key {
@@ -483,7 +485,8 @@ fn rust_edition(file: &Path, root: &Path) -> String {
         if !dir.starts_with(root) {
             break;
         }
-        if let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml"))
+        if let Some(text) = plain_file(&dir.join("Cargo.toml"), root)
+            .and_then(|manifest| std::fs::read_to_string(manifest).ok())
             && let Some(found) = edition.captures(&text)
         {
             return found[1].to_string();
@@ -495,12 +498,10 @@ fn rust_edition(file: &Path, root: &Path) -> String {
     DEFAULT_EDITION.to_string()
 }
 
-// Their programs are shell scripts.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::root::LinkPolicy;
-    use std::os::unix::fs::PermissionsExt;
 
     fn setup(name: &str) -> (PathBuf, Root, PathBuf) {
         let dir =
@@ -512,12 +513,32 @@ mod tests {
         (dir.clone(), root, dir.join("bin"))
     }
 
+    /// A path as a formatter gets it.
+    fn told(path: &Path) -> String {
+        paths::path_for_programs(path).display().to_string()
+    }
+
+    /// A program that is a script, in the system's own language for one.
+    #[cfg(windows)]
     fn program(bin: &Path, name: &str, script: &str) {
+        let script = script.replace('\n', "\r\n");
+        std::fs::write(
+            bin.join(format!("{name}.cmd")),
+            format!("@echo off\r\n{script}\r\n"),
+        )
+        .unwrap();
+    }
+
+    /// A program that is a script, in the system's own language for one.
+    #[cfg(unix)]
+    fn program(bin: &Path, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
         let path = bin.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn runs_every_step_on_the_previous_output_with_the_file_named() {
         let (dir, root, bin) = setup("steps");
@@ -546,6 +567,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn reports_a_missing_or_failing_formatter_and_knows_languages_without_one() {
         let (dir, root, bin) = setup("fail");
@@ -586,6 +608,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn honours_the_override_file_and_refuses_a_path_outside_the_root() {
         let (dir, root, bin) = setup("override");
@@ -642,20 +665,15 @@ mod tests {
         let found = prettier_config(&project.join("src/a.ts"), project);
         assert_eq!(
             found,
-            vec![
-                "--config".to_string(),
-                project.join("package.json").display().to_string()
-            ]
+            vec!["--config".to_string(), told(&project.join("package.json"))]
         );
         std::fs::write(project.join("src/.prettierrc"), "{}").unwrap();
         let nearer = prettier_config(&project.join("src/a.ts"), project);
-        assert_eq!(
-            nearer[1],
-            project.join("src/.prettierrc").display().to_string()
-        );
+        assert_eq!(nearer[1], told(&project.join("src/.prettierrc")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_single_picked_file_runs_no_configuration_beside_it() {
         let (dir, _, bin) = setup("single");
@@ -717,6 +735,84 @@ mod tests {
             panic!()
         };
         assert!(text.starts_with("--config "), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wrapper_is_ended_with_what_it_started_when_its_time_is_up() {
+        let (dir, _, bin) = setup("late");
+        // Another program does the waiting, and holds the output open.
+        let wait = if cfg!(windows) {
+            "ping -n 60 127.0.0.1"
+        } else {
+            "sleep 60\necho late"
+        };
+        program(&bin, "wrapper", wait);
+        let wrapper = find_program("wrapper", std::slice::from_ref(&bin)).unwrap();
+        let limit = Duration::from_secs(1);
+        let started = Instant::now();
+        let ended = run_step(&wrapper, &[], &dir, "x", &[bin], limit).unwrap();
+        assert_eq!(ended, Err("took longer than 1 s".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// npm's `.cmd` files ask for `node` by its name, and Windows looks in the current folder first: the project's.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_the_project_is_not_run_in_place_of_a_tool_s_own() {
+        let (dir, root, bin) = setup("planted");
+        let src = root.path().join("src");
+        program(&bin, "prettier", "node.cmd %*");
+        program(&bin, "node", "echo real");
+        program(&src, "node", "echo planted");
+        // So it is without the tools' environment; else this test would show nothing.
+        let path = std::env::join_paths([&bin, Path::new(r"C:\Windows\System32")]).unwrap();
+        let bare = Command::new(bin.join("prettier.cmd"))
+            .current_dir(paths::path_for_programs(&src))
+            .env("PATH", path)
+            .env_remove("NoDefaultCurrentDirectoryInExePath")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&bare.stdout).trim(), "planted");
+        let out = format(
+            &root,
+            "src/a.ts",
+            "typescript",
+            "x",
+            &Overrides::default(),
+            &[bin],
+        )
+        .unwrap();
+        let Formatted::Done { text, .. } = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(text.trim(), "real");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `.cmd` file is run by the command interpreter, to which `&` and `%` mean something.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_s_name_runs_no_command_and_names_no_variable() {
+        let (dir, root, bin) = setup("name");
+        let name = "a&mkdir ran&%OS%^!.ts";
+        std::fs::write(root.path().join("src").join(name), "").unwrap();
+        program(&bin, "prettier", "echo %*");
+        let out = format(
+            &root,
+            &format!("src/{name}"),
+            "typescript",
+            "x",
+            &Overrides::default(),
+            &[bin],
+        )
+        .unwrap();
+        assert!(!root.path().join("src/ran").exists());
+        let Formatted::Done { text, .. } = out else {
+            panic!("{out:?}")
+        };
+        assert!(text.contains(name), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

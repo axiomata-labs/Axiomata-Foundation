@@ -165,9 +165,14 @@ impl Root {
             }
         }
 
-        #[cfg(windows)]
-        self.only_own_names(rel_path)?;
         let full = self.dir.join(rel_path);
+        #[cfg(windows)]
+        {
+            // Before anything is looked up through a link: it may lead to another machine.
+            crate::paths::stays_here(&self.dir, &full)
+                .map_err(|err| refused(rel_path, err.to_string()))?;
+            self.only_own_names(rel_path)?;
+        }
         let (Some(parent), Some(name)) = (full.parent(), full.file_name()) else {
             return Err(refused(rel_path, "path has no file name"));
         };
@@ -216,11 +221,7 @@ impl Root {
             path.push(name);
             match crate::held::real_name(&path) {
                 Ok(real) => {
-                    let own = name
-                        .to_str()
-                        .zip(real.to_str())
-                        .is_some_and(|(name, real)| crate::names::is_own_name(name, real));
-                    if !own {
+                    if !crate::names::is_own_name(name, &real) {
                         return Err(refused(rel_path, "another name of an entry"));
                     }
                 }

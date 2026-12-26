@@ -173,6 +173,12 @@ pub fn current_version(root: &Root, rel: &str) -> Result<Option<Version>, FilesE
 /// are two steps, so a writer racing into that gap is not caught; the watcher
 /// (E5) reports it right after.
 ///
+/// The file on disk is a new one that took the name of the old. It keeps who
+/// may read and write it, and on Windows whether it is read-only, hidden or
+/// the system's; not what else a file system can hold of a file: extended
+/// attributes, on Windows streams beside the content (the mark of a download
+/// among them) and encryption by the system.
+///
 /// # Errors
 ///
 /// [`FilesError::TooLarge`] over `max_bytes`, [`FilesError::Conflict`]

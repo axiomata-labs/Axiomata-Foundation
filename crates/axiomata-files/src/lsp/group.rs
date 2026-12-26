@@ -9,7 +9,7 @@
 
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
@@ -17,40 +17,45 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 ///
 /// Its number stays its own, and so does the group's, until it is reaped, which only [`Group::end`] does: a signal
 /// never reaches another process that was given the number since.
-pub(super) struct Group {
+pub(crate) struct Group {
     leader: Child,
 }
 
 impl Group {
     /// Starts `command` as the leader of a new group.
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         let leader = command.process_group(0).spawn()?;
         Ok(Self { leader })
     }
 
     /// The program's input, if it was piped and not taken yet.
-    pub(super) fn take_stdin(&mut self) -> Option<ChildStdin> {
+    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
         self.leader.stdin.take()
     }
 
     /// The program's output, if it was piped and not taken yet.
-    pub(super) fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.leader.stdout.take()
+    }
+
+    /// What the program says of errors, if it was piped and not taken yet.
+    pub(crate) fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.leader.stderr.take()
     }
 
     /// The program's process, the group's number too.
     #[cfg(test)]
-    pub(super) fn id(&self) -> u32 {
+    pub(crate) fn id(&self) -> u32 {
         self.leader.id()
     }
 
     /// Whether the program itself has exited. It is not reaped by asking.
-    pub(super) fn has_exited(&self) -> bool {
+    pub(crate) fn has_exited(&self) -> bool {
         !matches!(self.look(), Ok(false) | Err(rustix::io::Errno::INTR))
     }
 
     /// Kills the program and what is left of its group, without waiting.
-    pub(super) fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         // Reaped by someone else (an app that ignores its children's ends): the number may be another's by now, so
         // nothing is signalled, and what is left of the group stays.
         if self.look() == Err(rustix::io::Errno::CHILD) {
@@ -62,7 +67,7 @@ impl Group {
     }
 
     /// Kills what is left of the group and reaps the program: how it exited, if it had, or that it was killed.
-    pub(super) fn end(mut self) -> io::Result<ExitStatus> {
+    pub(crate) fn end(mut self) -> io::Result<ExitStatus> {
         self.kill();
         self.leader.wait()
     }

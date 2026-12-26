@@ -7,7 +7,7 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::os::windows::process::CommandExt as _;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -24,14 +24,14 @@ use windows_sys::Win32::System::Threading::{
 };
 
 /// A running program and the job it runs in.
-pub(super) struct Group {
+pub(crate) struct Group {
     leader: Child,
     job: OwnedHandle,
 }
 
 impl Group {
     /// Starts `command` in a new job. It does nothing before it is in it: what it starts is in the job as well.
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         let job = job()?;
         let mut leader = command
             .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
@@ -53,35 +53,34 @@ impl Group {
     }
 
     /// The program's input, if it was piped and not taken yet.
-    pub(super) fn take_stdin(&mut self) -> Option<ChildStdin> {
+    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
         self.leader.stdin.take()
     }
 
     /// The program's output, if it was piped and not taken yet.
-    pub(super) fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.leader.stdout.take()
     }
 
-    /// The program's process.
-    #[cfg(test)]
-    pub(super) fn id(&self) -> u32 {
-        self.leader.id()
+    /// What the program says of errors, if it was piped and not taken yet.
+    pub(crate) fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.leader.stderr.take()
     }
 
     /// Whether the program itself has exited.
-    pub(super) fn has_exited(&self) -> bool {
+    pub(crate) fn has_exited(&self) -> bool {
         // SAFETY: the handle is open for as long as `leader` is held.
         unsafe { WaitForSingleObject(self.leader.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
     /// Kills the program and what is left of its job, without waiting.
-    pub(super) fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         // SAFETY: the handle is this group's own.
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
     }
 
     /// Kills what is left of the job: how the program exited, if it had, or that it was killed.
-    pub(super) fn end(mut self) -> io::Result<ExitStatus> {
+    pub(crate) fn end(mut self) -> io::Result<ExitStatus> {
         self.kill();
         self.leader.wait()
     }
@@ -191,8 +190,10 @@ mod tests {
             .args(["-n", "60", "127.0.0.1"])
             .stdout(Stdio::piped());
         let mut dropped = Group::spawn(&mut command).unwrap();
-        assert_ne!(dropped.id(), 0);
         let mut out = dropped.take_stdout().unwrap();
+        // It runs: something is written.
+        io::Read::read_exact(&mut out, &mut [0]).unwrap();
+        assert!(!dropped.has_exited());
         let started = Instant::now();
         drop(dropped);
         io::copy(&mut out, &mut io::sink()).unwrap();

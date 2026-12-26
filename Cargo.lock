@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "axiomata-files"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -180,6 +180,7 @@ dependencies = [
 name = "axiomata-plugin"
 version = "0.1.0"
 dependencies = [
+ "axiomata-files",
  "reqwest",
  "semver",
  "serde",

@@ -1,8 +1,17 @@
 //! What only Windows has: other names for an entry, junctions, access lists.
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt as _;
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
 use crate::{
     FilesError, GrantStore, LinkPolicy, Root, delete, delete_tree, list_dir, make_dir, make_dirs,
@@ -229,10 +238,18 @@ fn the_list_of_grants_is_its_owner_s_alone() {
     let folder = Folder::new("grants");
     let list = folder.0.join("state").join("file-grants.json");
     GrantStore::new(list.clone()).grant(&folder.at("")).unwrap();
-    let access = access(&list);
     // One entry: the user, everything, not taken from the folder.
-    assert_eq!(access.matches(":(").count(), 1, "{access}");
-    assert!(access.contains(":(F)"), "{access}");
+    let alone = |access: String| {
+        assert_eq!(access.matches(":(").count(), 1, "{access}");
+        assert!(access.contains(":(F)"), "{access}");
+    };
+    alone(access(&list));
+    // Written anew, it stays so.
+    fs::create_dir(folder.at("second")).unwrap();
+    GrantStore::new(list.clone())
+        .grant(&folder.at("second"))
+        .unwrap();
+    alone(access(&list));
 }
 
 #[test]
@@ -338,6 +355,7 @@ fn what_is_held_in_place_stays_there() {
     let outer = dir.open_dir(n("outer")).unwrap();
     let inner = outer.open_dir(n("inner")).unwrap();
     for (parent, name) in [(&inner, "file"), (&outer, "inner"), (&outer, "link")] {
+        let is_dir = parent.stat(n(name)).unwrap().kind == super::Kind::Dir;
         let kept = parent.hold_in_place(n(name)).unwrap();
         for existing in [super::Existing::Refuse, super::Existing::Replace] {
             assert!(
@@ -349,7 +367,16 @@ fn what_is_held_in_place_stays_there() {
                 "{name}'s folder"
             );
         }
-        assert!(parent.remove_file(n(name)).is_err());
+        let removed = if is_dir {
+            parent.remove_dir(n(name))
+        } else {
+            parent.remove_file(n(name))
+        };
+        assert_eq!(
+            removed.unwrap_err().source.raw_os_error(),
+            Some(SHARING_VIOLATION),
+            "{name}"
+        );
         drop(kept);
     }
     // Others go on reading and writing it.
@@ -394,4 +421,265 @@ fn every_name_of_a_file_is_told() {
         .unwrap();
     }
     assert_eq!(told().len(), 62);
+}
+
+/// What the system says where somebody has an entry open in a way that keeps others from it.
+const SHARING_VIOLATION: i32 = 32;
+
+/// Gives the empty folder or file at `path` the reparse data `data`.
+fn set_reparse(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let entry = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut returned = 0;
+    // SAFETY: the data and its length belong together; nothing is written back.
+    let set = unsafe {
+        DeviceIoControl(
+            entry.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            data.as_ptr().cast(),
+            data.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_held_folder_turned_into_a_junction_leads_nowhere_else() {
+    let folder = Folder::new("turned");
+    let outside = folder.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(folder.at("empty")).unwrap();
+    fs::write(folder.at("file"), "x").unwrap();
+    junction(&folder.at("sample"), &outside);
+    let dir = held(&folder);
+    let (_, data) = dir.0.link(n("sample")).unwrap();
+    let empty = dir.open_dir(n("empty")).unwrap();
+    set_reparse(&folder.at("empty"), &data).unwrap();
+    assert!(
+        folder
+            .at("empty")
+            .canonicalize()
+            .unwrap()
+            .ends_with("outside")
+    );
+    // Whether each of them works is the system's to say: none may act on the other folder.
+    let done = [
+        empty.create_new(n("made")).map(drop).is_ok(),
+        empty.create_new_private(n("private")).map(drop).is_ok(),
+        empty.make_dir(n("folder")).is_ok(),
+        dir.rename(n("file"), &empty, n("moved"), super::Existing::Refuse)
+            .is_ok(),
+    ];
+    let left: Vec<_> = fs::read_dir(&outside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?} came out of the root ({done:?})");
+}
+
+#[test]
+fn a_reparse_point_of_another_kind_is_not_opened() {
+    let folder = Folder::new("other");
+    // A tag of nobody's, a number of its own, and four bytes.
+    let mut data = 0x42_u32.to_le_bytes().to_vec();
+    data.extend([4, 0, 0, 0]);
+    data.extend([7; 16]);
+    data.extend([1, 2, 3, 4]);
+    fs::create_dir(folder.at("folder")).unwrap();
+    fs::write(folder.at("file"), "").unwrap();
+    for name in ["folder", "file"] {
+        set_reparse(&folder.at(name), &data).unwrap();
+    }
+    let dir = held(&folder);
+    for name in ["folder", "file"] {
+        assert_eq!(dir.stat(n(name)).unwrap().kind, super::Kind::Other);
+        for (call, result) in [
+            ("open_file", dir.open_file(n(name)).map(drop)),
+            ("open_dir", dir.open_dir(n(name)).map(drop)),
+            ("hard_link", dir.hard_link(n(name), &dir, n("new"))),
+        ] {
+            assert_eq!(
+                result.unwrap_err().why,
+                super::Why::NotPlain,
+                "{call} {name}"
+            );
+        }
+    }
+    let root = folder.root(LinkPolicy::Contained);
+    assert!(is_refused(read_text(&root, "file", MOST)));
+    dir.remove_file(n("file")).unwrap();
+    assert!(!folder.at("file").exists());
+}
+
+#[test]
+fn no_other_name_of_an_entry_is_taken_for_a_new_one() {
+    let folder = Folder::new("place");
+    fs::write(folder.at("own"), "x").unwrap();
+    fs::write(folder.at(".environment"), "secret").unwrap();
+    let dir = held(&folder);
+    let short = short_name(&folder.at(""), ".environment");
+    let odd = ["NUL", "own:x", "own.", "own ", r"C:\x"].map(str::to_owned);
+    for name in odd.into_iter().chain(short) {
+        let replaced = dir.rename(n("own"), &dir, n(&name), super::Existing::Replace);
+        assert_eq!(replaced.unwrap_err().why, super::Why::Alias, "{name}");
+        assert!(dir.hard_link(n("own"), &dir, n(&name)).is_err(), "{name}");
+        assert!(dir.create_new(n(&name)).is_err(), "{name}");
+    }
+    assert_eq!(
+        fs::read_to_string(folder.at(".environment")).unwrap(),
+        "secret"
+    );
+}
+
+#[test]
+fn what_others_keep_to_themselves_is_told_as_that() {
+    let folder = Folder::new("kept");
+    fs::write(folder.at("file"), "x").unwrap();
+    let dir = held(&folder);
+    let shared = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    let open = |access, share| {
+        fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(share)
+            .open(folder.at("file"))
+            .unwrap()
+    };
+    let alone = open(FILE_GENERIC_READ, 0);
+    let fault = dir.open_file(n("file")).unwrap_err();
+    assert_eq!(fault.why, super::Why::Other);
+    assert_eq!(fault.source.raw_os_error(), Some(SHARING_VIOLATION));
+    drop(alone);
+    // Somebody who may remove it: it cannot be promised to stay.
+    let remover = open(
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        shared | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
+    );
+    assert!(dir.hold_in_place(n("file")).is_err());
+    drop(remover);
+    dir.hold_in_place(n("file")).unwrap();
+}
+
+#[test]
+fn another_volume_is_told_as_one() {
+    let folder = Folder::new("volume");
+    fs::write(folder.at("file"), "x").unwrap();
+    let dir = held(&folder);
+    let volume = |dir: &super::Dir| {
+        let made = dir.create_new(n("probe")).unwrap();
+        let id = super::stat_of(&made).unwrap().id;
+        drop(made);
+        dir.remove_file(n("probe")).unwrap();
+        id.volume
+    };
+    let here = volume(&dir);
+    // Not every machine has a second one.
+    let name = format!("axiomata-files-volume-{}", std::process::id());
+    let there = ('D'..='Z')
+        .map(|letter| PathBuf::from(format!(r"{letter}:\{name}")))
+        .find(|path| fs::create_dir(path).is_ok());
+    let Some(there) = there else {
+        return;
+    };
+    let other = super::Dir::open_without_links(&there);
+    let results = other.map(|other| {
+        (volume(&other) != here).then(|| {
+            [
+                dir.rename(n("file"), &other, n("new"), super::Existing::Refuse),
+                dir.hard_link(n("file"), &other, n("new")),
+            ]
+        })
+    });
+    fs::remove_dir_all(&there).unwrap();
+    for result in results.unwrap().into_iter().flatten() {
+        assert_eq!(result.unwrap_err().why, super::Why::OtherVolume);
+    }
+}
+
+#[test]
+fn a_private_folder_is_its_owner_s_with_all_that_is_in_it() {
+    let folder = Folder::new("private");
+    let private = folder.0.join("app").join("plugins");
+    // There already, open to everyone, with something in it.
+    fs::create_dir_all(private.join("old")).unwrap();
+    fs::write(private.join("old").join("code"), "x").unwrap();
+    run(
+        "icacls",
+        &[
+            private.to_str().unwrap(),
+            "/grant",
+            "*S-1-1-0:(OI)(CI)F",
+            "/T",
+        ],
+    );
+    super::make_private_dir(&private).unwrap();
+    fs::write(private.join("new"), "x").unwrap();
+    let entries = |path: &Path| access(path).matches(":(").count();
+    // The user and the system.
+    assert_eq!(entries(&private), 2, "{}", access(&private));
+    assert_eq!(entries(&private.join("new")), 2);
+    // Again, and where a link is in its place.
+    super::make_private_dir(&private).unwrap();
+    junction(&folder.0.join("link"), &private);
+    let through = super::make_private_dir(&folder.0.join("link"));
+    assert_eq!(through.unwrap_err().why, super::Why::NotPlain);
+}
+
+#[test]
+fn a_write_keeps_what_a_file_takes_from_its_folder_and_that_it_is_hidden() {
+    let folder = Folder::new("inherits");
+    let root = folder.root(LinkPolicy::Strict);
+    let file = folder.at("plain.txt");
+    fs::write(&file, "old").unwrap();
+    run("attrib", &["+H", file.to_str().unwrap()]);
+    let before = access(&file);
+    write_text(&root, "plain.txt", "new", None, MOST).unwrap();
+    assert_eq!(access(&file), before);
+    assert!(run("attrib", &[file.to_str().unwrap()]).contains(" H "));
+    // What the folder allows later reaches it still.
+    let everyone = "*S-1-1-0:(OI)(CI)R";
+    run(
+        "icacls",
+        &[folder.at("").to_str().unwrap(), "/grant", everyone],
+    );
+    let entries = |access: &str| access.matches(":(").count();
+    assert_eq!(entries(&access(&file)), entries(&before) + 1);
+}
+
+/// Nothing here may ask for the other machine: the name cannot be one, and to be told so takes Windows seconds.
+#[test]
+fn no_link_in_a_root_leads_to_another_machine() {
+    let folder = Folder::new("away");
+    let away = r"\\axiomata.invalid\share";
+    std::os::windows::fs::symlink_dir(away, folder.at("away")).unwrap();
+    std::os::windows::fs::symlink_file(format!(r"{away}\file"), folder.at("file")).unwrap();
+    let started = std::time::Instant::now();
+    for policy in [LinkPolicy::Strict, LinkPolicy::Contained] {
+        let root = folder.root(policy);
+        for path in ["away/x", "file"] {
+            assert!(is_refused(root.resolve(path)), "resolve {path}");
+            assert!(is_refused(read_text(&root, path, MOST)), "read {path}");
+            let written = write_text(&root, path, "x", None, MOST);
+            assert!(is_refused(written), "write {path}");
+        }
+        assert!(is_refused(crate::make_parent_dirs(&root, "away/new/x")));
+    }
+    let through = root_path(&folder).join("away").join("x");
+    assert_eq!(
+        super::open_plain(&through).unwrap_err().why,
+        super::Why::NotPlain
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+fn root_path(folder: &Folder) -> PathBuf {
+    folder.at("").canonicalize().unwrap()
 }

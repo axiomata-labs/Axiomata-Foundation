@@ -16,6 +16,10 @@ thiserror.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Who may touch a folder, and which paths lead to another machine: written once, there.
+axiomata-files = { version = "0.1.2", path = "../axiomata-files" }
+
 [dev-dependencies]
 tempfile = "3"
 

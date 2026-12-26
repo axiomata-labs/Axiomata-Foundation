@@ -1237,14 +1237,19 @@ impl<'a> Export<'a> {
     }
 }
 
-/// Makes `folder` if it is not there, readable by its owner alone: the plugins' machine code is loaded from it.
+/// Makes `folder` if it is not there, open to its owner alone: the plugins' machine code is loaded from it.
+#[cfg(unix)]
 fn private_folder(folder: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
-    }
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Makes `folder` if it is not there, open to its owner alone: the plugins' machine code is loaded from it.
+#[cfg(windows)]
+fn private_folder(folder: &Path) -> Result<()> {
+    axiomata_files::held::make_private_dir(folder).map_err(std::io::Error::from)?;
     Ok(())
 }
 

@@ -327,7 +327,7 @@ pub fn make_parent_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
     };
     // A parent already there is left to the write's own guard, as before: it may be reached through a link that stays
     // inside a contained root, or lie in version-control data, which only making a folder refuses.
-    let existing = root.path().join(parent).canonicalize();
+    let existing = crate::paths::resolve_here(root.path(), Path::new(parent));
     if existing.is_ok_and(|dir| dir.starts_with(root.path()) && dir.is_dir()) {
         return Ok(());
     }
@@ -412,6 +412,9 @@ fn count_in(
 /// Removes the folder `rel` with everything in it (W13 — the view asks
 /// first, naming [`count_tree`]'s number). Links are removed, never followed.
 /// A plain file is removed too. Never the root itself.
+///
+/// On Windows an entry whose name stands for something else there (`NUL`, or a dot at its end; Linux programs can make
+/// them) is not removed: it ends the call.
 ///
 /// # Errors
 ///

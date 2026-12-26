@@ -90,7 +90,7 @@
 
 pub mod framing;
 #[cfg_attr(windows, path = "group_windows.rs")]
-mod group;
+pub(crate) mod group;
 pub mod servers;
 
 /// What the tests of this module and its parts share.
@@ -1749,6 +1749,51 @@ fn janitor(inner: Weak<Mutex<Inner>>, idle_limit: Duration, every: Duration) {
 /// The override file's usual place under an Axiomata home.
 pub fn overrides_path(axiomata_home: &Path) -> PathBuf {
     axiomata_home.join("lsp.json")
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_names_a_file_on_a_drive_and_nothing_else() {
+        let resolved = Some(PathBuf::from(r"\\?\C:\a b\ü.rs"));
+        // As editors and servers write them.
+        for uri in ["file:///C:/a%20b/%C3%BC.rs", "file:///c%3A/a%20b/%C3%BC.rs"] {
+            assert_eq!(file_uri_path(uri), resolved, "{uri}");
+            assert_eq!(page_uri_path(uri), resolved, "{uri}");
+        }
+        for uri in [
+            "file://server/share/x",
+            "file:////server/share/x",
+            "file:///a/b",
+            "file:///C:x",
+            "file:///C:/a/NUL",
+            "file:///C:/a/b:s",
+            "file:///C:/a.",
+            "file:///C:/a/..%5Cb",
+            "file:///C:/a/../b",
+            "file:///C:/a%2Fb",
+        ] {
+            assert_eq!(page_uri_path(uri), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn a_page_starts_a_server_for_its_root_alone_however_that_is_written() {
+        let root = Path::new(r"\\?\C:\work\project");
+        let fits = |params: serde_json::Value| initialize_fits(Some(&params), root);
+        for path in [r"C:\work\project", "c:/work/project"] {
+            assert!(fits(serde_json::json!({"rootPath": path})), "{path}");
+        }
+        assert!(fits(
+            serde_json::json!({"rootUri": "file:///c%3A/work/project"})
+        ));
+        for path in [r"C:\work", r"C:\work\project\..\other", r"\\server\share"] {
+            assert!(!fits(serde_json::json!({"rootPath": path})), "{path}");
+        }
+        assert!(!fits(serde_json::json!({"rootUri": "file:///C:/work"})));
+    }
 }
 
 // Their programs are shell scripts.

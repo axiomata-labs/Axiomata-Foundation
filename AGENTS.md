@@ -4,10 +4,16 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
 
 **Axiomata-Foundation** holds the building blocks the apps of the Axiomata family share, so that each exists once:
 
-- `crates/axiomata-files` — the guarded file service: every action walks from a root's directory fd with
-  `openat(O_NOFOLLOW)` (`pinned.rs`), roots are strict or contained, versioned reads and writes, the language-server
-  table and the tools' environment. Used by Axiomata-OS (the editor, the core, the CLI, the app) and by Glut
-  (`../Axiomata-Glut`, its file tools and LSP errors); later by the Studio as an app of its own.
+- `crates/axiomata-files` — the guarded file service: every action walks from a root's folder held open, one name at a
+  time and through no link (`pinned.rs`), roots are strict or contained, versioned reads and writes, the language-server
+  table and the tools' environment. What each system does for that lies in `held` (`unix.rs`: `openat(O_NOFOLLOW)`;
+  `windows.rs`: `NtCreateFile` relative to a handle, every reparse point refused, an entry only by its own name), the
+  rules above it are written once. `held` is public for what no root covers and brings no guard of its own. On Windows:
+  `names.rs` refuses names that stand for something else; paths inside the crate stay `\\?\C:\…`, and what goes to a
+  program or is stored goes through `path_for_programs`; a path or link somebody else wrote is looked up through
+  `resolve_here` alone, since a look at `\\server\share` already logs the user on there. Used by Axiomata-OS (the
+  editor, the core, the CLI, the app) and by Glut (`../Axiomata-Glut`, its file tools and LSP errors); later by the
+  Studio as an app of its own.
 - `crates/axiomata-sources` — what an app may read and do on the Mac: the `fence` (a fixed baseline no app lifts —
   only inside home, never `Library`, hidden files, Photos libraries, key files, password exports — plus the owner's
   closed folders; a path is judged as written and as it really is) and the sources behind it (`calendar`: EventKit,
@@ -59,8 +65,9 @@ Guidance for coding agents in this repository (Claude Code reads it through `CLA
 - `crates/axiomata-projects` — which project a session belongs to (`docs/plans/projects.md`): the folder it is started
   in or, where that lies in a git repository, the repository with its subfolders and worktrees. `project_of(folder,
   home)` finds it through git's files (their contents read through `axiomata-files`); git is never started. A worktree
-  counts only where the repository's own record points back at it. `Project` is the versioned value an app keeps with a
-  session when it makes it, and never derives again. Its tests run `git`. Glut first.
+  counts only where the repository's own record points back at it. On Windows a project's folder is written `C:\…`.
+  `Project` is the versioned value an app keeps with a session when it makes it, and never derives again. Its tests run
+  `git`. Glut first.
 
 The apps build these crates from this folder (path dependencies): a change here takes effect in each app at its next
 build — run their gates too when a public item changes. **Security code lives here once**: never copy a part of it into
@@ -83,6 +90,16 @@ docker run --rm --init -v "$PWD":/w:ro -w /w -e CARGO_TARGET_DIR=/target rust:1-
 
 On an ARM Mac that is Linux on ARM. The filter for x86_64 is tested on GitHub's machine, on every push to `main`
 (`.github/workflows/script-linux.yml`): look at its run after a push that touches the crate.
+
+`axiomata-files`, `axiomata-projects` and `axiomata-plugin` run on Windows too, and a green gate on a Mac says nothing
+of how they behave there. A Mac checks that the first two compile:
+
+```sh
+cargo clippy --all-targets --target x86_64-pc-windows-msvc -p axiomata-files -p axiomata-projects -- -D warnings
+```
+
+Their tests run on real Windows, x86_64 and ARM, on every push to `main` (`.github/workflows/windows.yml`): look at its
+run after a push that touches one of them.
 
 The documentation is part of the gate (owner, 2026-12-21: the package is clean and professional from front to back).
 Every crate warns on `missing_docs` and clippy's `doc_markdown`, `missing_errors_doc` and `missing_panics_doc`, which

@@ -14,16 +14,21 @@
 //! list a name the outer repository ignores — the owner's own file, opened
 //! through the same guard as any other.
 //!
+//! A folder whose ignore file cannot be read as one (a pipe, or on Windows a link to another machine) is left out.
+//!
 //! The walk stops at [`MAX_INDEX`] files or [`MAX_VISITED`] entries, whichever
 //! comes first, so a root full of ignored bulk (an agent's worktree, say) cannot
 //! keep it busy for long; either way the index says `truncated`.
 
 use std::ops::ControlFlow;
+use std::path::Path;
 
 use ignore::WalkBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::Serialize;
 
 use crate::error::FilesError;
+use crate::paths::resolve_here;
 use crate::root::Root;
 
 /// The most files one index holds; a root with more says so (`truncated`).
@@ -85,6 +90,11 @@ pub fn index_files(root: &Root) -> Result<FileIndex, FilesError> {
 /// secrets this walk exists to leave out (ED5.7 security review). A caller
 /// narrows the walk by filtering what `visit` is given instead.
 pub(crate) fn walk_files(root: &Root, mut visit: impl FnMut(&str) -> ControlFlow<()>) -> bool {
+    if !rules_are_files(root.path(), root.path()) {
+        return true;
+    }
+    let base = root.path().to_path_buf();
+    let excluded = excluded(root);
     let mut builder = WalkBuilder::new(root.path());
     builder
         .hidden(true)
@@ -92,9 +102,19 @@ pub(crate) fn walk_files(root: &Root, mut visit: impl FnMut(&str) -> ControlFlow
         .parents(false)
         .git_global(false)
         .require_git(false)
-        .filter_entry(|entry| {
+        // For it the walk opens whatever path a `.git` file names, which on Windows can be another machine's.
+        .git_exclude(cfg!(not(windows)))
+        .filter_entry(move |entry| {
             let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-            !(is_dir && entry.depth() > 0 && SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d))
+            if entry.depth() == 0 {
+                return true;
+            }
+            if excluded.matched(entry.path(), is_dir).is_ignore() {
+                return false;
+            }
+            !is_dir
+                || !SKIPPED_DIRS.iter().any(|d| entry.file_name() == *d)
+                    && rules_are_files(&base, entry.path())
         });
     for (visited, entry) in builder.build().enumerate() {
         if visited >= MAX_VISITED {
@@ -113,6 +133,39 @@ pub(crate) fn walk_files(root: &Root, mut visit: impl FnMut(&str) -> ControlFlow
         }
     }
     false
+}
+
+/// Whether each ignore file in `dir` is a regular one, or a link to one: the walk opens them by their paths, and would
+/// wait for a pipe's writer, or log on to the machine a link leads to.
+fn rules_are_files(root: &Path, dir: &Path) -> bool {
+    [".gitignore", ".ignore"].iter().all(|name| {
+        let file = dir.join(name);
+        match std::fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_symlink() => match resolve_here(root, &file) {
+                Ok(real) => real.is_file(),
+                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+            },
+            Ok(meta) => meta.is_file(),
+            // Not there, or not to be read by the walk either.
+            Err(_) => true,
+        }
+    })
+}
+
+/// What the repository at the root itself leaves out for this machine alone (`.git/info/exclude`). Elsewhere than on
+/// Windows the walk reads it.
+fn excluded(root: &Root) -> Gitignore {
+    const MOST_BYTES: u64 = 1024 * 1024;
+    let mut rules = GitignoreBuilder::new(root.path());
+    if cfg!(windows)
+        && let Ok(file) = crate::file::read_text(root, ".git/info/exclude", MOST_BYTES)
+    {
+        for line in file.content.lines() {
+            // A line that is no rule is passed over, as the walk does it.
+            let _ = rules.add_line(None, line);
+        }
+    }
+    rules.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
 #[cfg(test)]
@@ -177,6 +230,71 @@ mod tests {
         assert_eq!(index_files(&root).unwrap().files, vec!["a.md"]);
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn what_the_repository_excludes_here_is_left_out() {
+        let dir = temp_dir("axiomata-index-exclude");
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        fs::create_dir_all(dir.join("aside/deep")).unwrap();
+        fs::write(dir.join(".git/info/exclude"), "# mine\n/aside/\n*.tmp\n").unwrap();
+        for file in ["aside/deep/a.md", "b.md", "c.tmp"] {
+            fs::write(dir.join(file), "").unwrap();
+        }
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        assert_eq!(index_files(&root).unwrap().files, vec!["b.md"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_pipe_for_its_rules_holds_nothing_up() {
+        let dir = temp_dir("axiomata-index-fifo");
+        fs::create_dir_all(dir.join("odd")).unwrap();
+        fs::write(dir.join("odd/x.md"), "").unwrap();
+        fs::write(dir.join("a.md"), "").unwrap();
+        let fifo = |at: &str| {
+            let made = std::process::Command::new("mkfifo")
+                .arg(dir.join(at))
+                .status();
+            assert!(made.unwrap().success());
+        };
+        fifo("odd/.ignore");
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        assert_eq!(index_files(&root).unwrap().files, vec!["a.md"]);
+        fifo(".gitignore");
+        let index = index_files(&root).unwrap();
+        assert!(index.files.is_empty() && index.truncated);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Nothing here may ask for another machine: the name cannot be one, and to be told so takes Windows seconds.
+    #[cfg(windows)]
+    #[test]
+    fn no_file_in_the_root_sends_the_walk_to_another_machine() {
+        let dir = temp_dir("axiomata-index-away");
+        for folder in ["named", "linked", "plain"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            fs::write(dir.join(folder).join("x.md"), "").unwrap();
+        }
+        fs::write(
+            dir.join("named/.git"),
+            "gitdir: \\\\axiomata.invalid\\share\n",
+        )
+        .unwrap();
+        std::os::windows::fs::symlink_file(
+            r"\\axiomata.invalid\share\rules",
+            dir.join("linked/.gitignore"),
+        )
+        .unwrap();
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            index_files(&root).unwrap().files,
+            vec!["named/x.md", "plain/x.md"]
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

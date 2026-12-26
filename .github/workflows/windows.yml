@@ -28,7 +28,7 @@ jobs:
       matrix:
         os: [windows-latest, windows-11-arm]
         # Beside each other: the plugin's runtime alone compiles longer than all the rest.
-        part: [files, plugin, clippy]
+        part: [files, plugin, clippy, docs]
         include:
           - part: files
             run: cargo test --locked --no-fail-fast -p axiomata-files -p axiomata-projects
@@ -38,6 +38,8 @@ jobs:
             run: >-
               cargo clippy --locked -p axiomata-files -p axiomata-projects -p axiomata-plugin --all-targets
               -- -D warnings
+          - part: docs
+            run: cargo doc --locked --no-deps --document-private-items -p axiomata-files -p axiomata-projects
     steps:
       # The sources as they are: git would write every line end anew.
       - run: git config --global core.autocrlf false
@@ -53,4 +55,5 @@ jobs:
       - name: ${{ matrix.part }}
         env:
           SHORT_NAMES_EXPECTED: 1
+          RUSTDOCFLAGS: -D warnings
         run: ${{ matrix.run }}

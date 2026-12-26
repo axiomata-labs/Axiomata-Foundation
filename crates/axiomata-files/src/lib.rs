@@ -51,7 +51,7 @@ pub use file::{
 };
 pub use grants::{Grant, GrantKind, GrantStore};
 pub use index::{FileIndex, MAX_INDEX, index_files};
-pub use paths::path_for_programs;
+pub use paths::{path_for_programs, resolve_here};
 pub use root::{LinkPolicy, Root, RootResolver};
 pub use search::{FileMatches, LineMatch, MAX_MATCHES, SearchQuery, SearchSummary, search};
 pub use watch::{Change, ChangeKind, FileWatcher};

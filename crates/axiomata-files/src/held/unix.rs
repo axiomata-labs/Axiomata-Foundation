@@ -81,7 +81,15 @@ impl Dir {
     }
 
     pub(super) fn create_new(&self, name: &OsStr) -> Result<File> {
-        let mode = Mode::from_raw_mode(0o666);
+        self.create(name, 0o666)
+    }
+
+    pub(super) fn create_new_private(&self, name: &OsStr) -> Result<File> {
+        self.create(name, 0o600)
+    }
+
+    fn create(&self, name: &OsStr, mode: RawMode) -> Result<File> {
+        let mode = Mode::from_raw_mode(mode);
         done(rustix::fs::openat(&self.0, entry(name)?, CREATE, mode)).map(File::from)
     }
 

@@ -38,8 +38,11 @@ use windows_sys::Win32::Foundation::{
     STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation, PSECURITY_DESCRIPTOR,
-    SECURITY_ATTRIBUTES, SetKernelObjectSecurity, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
+    TOKEN_QUERY, TOKEN_USER, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
@@ -63,6 +66,7 @@ use windows_sys::Win32::System::SystemServices::{
 
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -73,6 +77,8 @@ use crate::names;
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 /// What a folder is held for: listing it, and looking entries up in it.
 const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// What a new file is opened for: its access list and attributes may be set later (`keep_access`).
+const NEW_FILE: u32 = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC;
 /// Bytes a folder's entries are read by.
 const LISTING_BYTES: usize = 64 * 1024;
 /// The longest path the system has, in UTF-16 units.
@@ -137,9 +143,22 @@ impl Dir {
     }
 
     pub(super) fn create_new(&self, name: &OsStr) -> Result<File> {
-        // The access list is set on it later (`keep_access`).
-        let access = FILE_GENERIC_WRITE | READ_CONTROL | WRITE_DAC;
-        Ok(self.create(name, access, SHARE_ALL, FILE_CREATE, 0)?.into())
+        Ok(self
+            .create(name, NEW_FILE, SHARE_ALL, FILE_CREATE, 0)?
+            .into())
+    }
+
+    pub(super) fn create_new_private(&self, name: &OsStr) -> Result<File> {
+        let security = owner_only()?;
+        let file = self.call(
+            units_of(name)?,
+            NEW_FILE,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            Some(&security),
+        )?;
+        Ok(file.into())
     }
 
     pub(super) fn stat(&self, name: &OsStr) -> Result<Stat> {
@@ -166,13 +185,28 @@ impl Dir {
         if stat(&old)?.kind != Kind::File {
             return Ok(());
         }
-        if let Some(access) = access_list(&old)? {
+        if let Some(mut access) = security(&old, DACL_SECURITY_INFORMATION)? {
+            let access: PSECURITY_DESCRIPTOR = access.as_mut_ptr().cast();
+            let (mut control, mut revision) = (0, 0);
             // SAFETY: `access` is a whole security descriptor, as the system wrote it.
+            let read = unsafe {
+                GetSecurityDescriptorControl(access, &raw mut control, &raw mut revision)
+            };
+            if read == 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            // The new file was made taking nothing from its folder; whether it goes on so, the old one says.
+            let from_folder = if control & SE_DACL_PROTECTED == 0 {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            };
+            // SAFETY: as above.
             let set = unsafe {
                 SetKernelObjectSecurity(
                     file.as_raw_handle(),
-                    DACL_SECURITY_INFORMATION,
-                    access.as_ptr().cast_mut().cast(),
+                    DACL_SECURITY_INFORMATION | from_folder,
+                    access,
                 )
             };
             if set == 0 {
@@ -265,6 +299,7 @@ impl Dir {
             SHARE_ALL,
             FILE_OPEN,
             FILE_DIRECTORY_FILE,
+            None,
         )?;
         let mut listing = Listing {
             dir,
@@ -293,11 +328,10 @@ impl Dir {
     fn open_shared(&self, name: &OsStr, access: u32, share: u32) -> Result<OwnedHandle> {
         let entry = self.create(name, access, share, FILE_OPEN, 0)?;
         let own = own_name(&entry)?;
-        match (name.to_str(), own.to_str()) {
-            (Some(name), Some(own)) if names::is_own_name(name, own) => Ok(entry),
-            // Not text: only the very same name.
-            _ if name == own => Ok(entry),
-            _ => Err(Fault::alias("another name of an entry")),
+        if names::is_own_name(name, &own) {
+            Ok(entry)
+        } else {
+            Err(Fault::alias("another name of an entry"))
         }
     }
 
@@ -310,10 +344,11 @@ impl Dir {
         disposition: u32,
         options: u32,
     ) -> Result<OwnedHandle> {
-        self.call(units_of(name)?, access, share, disposition, options)
+        self.call(units_of(name)?, access, share, disposition, options, None)
     }
 
-    /// The system's call for one entry of this folder; for no name it opens the folder itself anew.
+    /// The system's call for one entry of this folder; for no name it opens the folder itself anew. What it creates gets
+    /// the access `security` says, or what the folder hands on.
     fn call(
         &self,
         mut name: Vec<u16>,
@@ -321,6 +356,7 @@ impl Dir {
         share: u32,
         disposition: u32,
         options: u32,
+        security: Option<&Local>,
     ) -> Result<OwnedHandle> {
         let bytes = (name.len() * 2) as u16;
         let name = UNICODE_STRING {
@@ -333,6 +369,8 @@ impl Dir {
             RootDirectory: self.0.as_raw_handle(),
             ObjectName: &raw const name,
             Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: security
+                .map_or(std::ptr::null(), |security| security.0.cast_const().cast()),
             ..OBJECT_ATTRIBUTES::default()
         };
         let mut handle: HANDLE = std::ptr::null_mut();
@@ -412,7 +450,7 @@ impl Dir {
     }
 
     /// Whether the link `name` stands for a folder, and what it holds, in the system's own form.
-    fn link(&self, name: &OsStr) -> Result<(bool, Vec<u8>)> {
+    pub(super) fn link(&self, name: &OsStr) -> Result<(bool, Vec<u8>)> {
         let entry = self.open(name, FILE_READ_ATTRIBUTES)?;
         let tag: FILE_ATTRIBUTE_TAG_INFO = info(&entry, FileAttributeTagInfo)?;
         if kind_from(tag.FileAttributes, tag.ReparseTag) != Kind::Link {
@@ -746,8 +784,12 @@ fn kind_from(attributes: u32, tag: u32) -> Kind {
     }
 }
 
-/// The access list of an open entry, in the system's own form; `None` where the file system keeps none.
-fn access_list(entry: &OwnedHandle) -> Result<Option<Vec<u64>>> {
+/// `what` is known of who may do what with an open entry, in the system's own form; `None` where the file system keeps
+/// none of it.
+fn security(
+    entry: &impl AsRawHandle,
+    what: OBJECT_SECURITY_INFORMATION,
+) -> Result<Option<Vec<u64>>> {
     let mut buffer: Vec<u64> = Vec::new();
     // Once for its length, once for the list; again where it grew in between.
     for _ in 0..4 {
@@ -757,7 +799,7 @@ fn access_list(entry: &OwnedHandle) -> Result<Option<Vec<u64>>> {
         let read = unsafe {
             GetKernelObjectSecurity(
                 entry.as_raw_handle(),
-                DACL_SECURITY_INFORMATION,
+                what,
                 descriptor,
                 (buffer.len() * 8) as u32,
                 &raw mut needed,
@@ -954,6 +996,10 @@ pub(super) fn why(err: &io::Error) -> Why {
 /// Opens the file at `path` for reading; a link in its place is refused ([`Why::NotPlain`]). Where the file really
 /// is, [`path_of`] says.
 pub(crate) fn open_plain(path: &Path) -> Result<File> {
+    // A folder on the way may be a link, which `path_of` shows only once Windows has gone there.
+    if let Some(folder) = path.parent() {
+        crate::paths::stays_here(folder, folder).map_err(|_| not_plain())?;
+    }
     let file = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ)
         .share_mode(SHARE_ALL)
@@ -973,21 +1019,7 @@ pub(crate) fn path_of(file: &File) -> Result<PathBuf> {
 /// Creates the file at `path`, which must not exist, for its owner alone: its access list names the user this process
 /// runs as and takes nothing from its folder.
 pub(crate) fn create_private(path: &Path) -> io::Result<File> {
-    let list = wide(OsStr::new(&format!("D:P(A;;FA;;;{})", user()?)));
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: the text ends with a zero; the descriptor is freed below.
-    let made = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            list.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    if made == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let descriptor = Local(descriptor);
+    let descriptor = owner_only()?;
     let security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
@@ -1011,6 +1043,110 @@ pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     }
     // SAFETY: the call succeeded, so the handle is open and nobody else's.
     Ok(unsafe { File::from_raw_handle(file) })
+}
+
+/// The access list of a file for the user this process runs as alone, taking nothing from its folder.
+fn owner_only() -> io::Result<Local> {
+    described(&format!("D:P(A;;FA;;;{})", user()?))
+}
+
+/// The security descriptor `text` writes down, in the system's own form.
+fn described(text: &str) -> io::Result<Local> {
+    let text = wide(OsStr::new(text));
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the text ends with a zero; the descriptor is freed when it is dropped.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if made == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Local(descriptor))
+}
+
+/// See [`make_private_dir`](super::make_private_dir).
+pub(super) fn make_private_dir(path: &Path) -> Result<()> {
+    /// The administrators and the system, by the numbers they have on every machine: they own what an elevated program
+    /// makes, and nothing is kept from them.
+    const TRUSTED: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
+
+    std::fs::create_dir_all(path)?;
+    let folder = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | READ_CONTROL | WRITE_DAC)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if stat(&folder)?.kind != Kind::Dir {
+        return Err(not_plain());
+    }
+    let user = user()?;
+    let owner = owner(&folder)?;
+    if owner != user && !TRUSTED.contains(&&*owner) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the folder belongs to another user",
+        )
+        .into());
+    }
+    let list = described(&format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"))?;
+    let (mut present, mut defaulted) = (0, 0);
+    let mut access: *mut ACL = std::ptr::null_mut();
+    // SAFETY: the descriptor is whole, and `access` points into it from now on.
+    let read = unsafe {
+        GetSecurityDescriptorDacl(
+            list.0,
+            &raw mut present,
+            &raw mut access,
+            &raw mut defaulted,
+        )
+    };
+    if read == 0 || present == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // This call hands the list on to what is in the folder already, which setting it on the handle alone does not.
+    // SAFETY: the handle is open, and the list lives through the call.
+    let set = unsafe {
+        SetSecurityInfo(
+            folder.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            access,
+            std::ptr::null(),
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(set as i32).into())
+    }
+}
+
+/// The user an open entry belongs to, by number.
+fn owner(entry: &impl AsRawHandle) -> Result<String> {
+    let none = || io::Error::other("the folder has no owner");
+    let mut descriptor = security(entry, OWNER_SECURITY_INFORMATION)?.ok_or_else(none)?;
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut defaulted = 0;
+    // SAFETY: the system wrote a whole descriptor; `owner` points into it.
+    let read = unsafe {
+        GetSecurityDescriptorOwner(
+            descriptor.as_mut_ptr().cast(),
+            &raw mut owner,
+            &raw mut defaulted,
+        )
+    };
+    if read == 0 || owner.is_null() {
+        return Err(none().into());
+    }
+    // SAFETY: it points to a whole number within the descriptor.
+    Ok(unsafe { number(owner) }?)
 }
 
 /// The user this process runs as, by the number Windows knows them by (`S-1-5-21-…`).
@@ -1038,25 +1174,28 @@ fn user() -> io::Result<String> {
     if read == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the system filled the buffer with this structure, which points to the number behind it.
+    unsafe { number((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// A user's number as text.
+///
+/// # Safety
+///
+/// `sid` points to a whole one.
+unsafe fn number(sid: PSID) -> io::Result<String> {
     let mut text: *mut u16 = std::ptr::null_mut();
-    // SAFETY: the system filled the buffer with this structure; the text is freed below.
-    if unsafe {
-        ConvertSidToStringSidW(
-            (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid,
-            &raw mut text,
-        )
-    } == 0
-    {
+    // SAFETY: the caller's promise; the text is freed when it is dropped.
+    if unsafe { ConvertSidToStringSidW(sid, &raw mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let text = Local(text.cast());
     let units = text.0.cast::<u16>();
     // SAFETY: the text ends with a zero.
-    let user = unsafe {
+    Ok(unsafe {
         let len = (0..).take_while(|&at| *units.add(at) != 0).count();
         String::from_utf16_lossy(std::slice::from_raw_parts(units, len))
-    };
-    Ok(user)
+    })
 }
 
 /// Memory the system gave to be freed with `LocalFree`.

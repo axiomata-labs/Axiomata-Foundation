@@ -152,7 +152,14 @@ mod windows_tests {
         assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), project);
         for other in [r"dev\Glut", r"\dev\Glut", "C:dev", r"C:\dev\..\Glut"] {
             assert_eq!(Project::at(other.into()), None, "{other}");
+            let stored = serde_json::json!({"version": 1, "folder": other});
+            assert!(
+                serde_json::from_value::<Project>(stored).is_err(),
+                "{other}"
+            );
         }
+        let newer = r#"{"version":2,"folder":"C:\\dev\\Glut"}"#;
+        assert!(serde_json::from_str::<Project>(newer).is_err());
     }
 }
 
