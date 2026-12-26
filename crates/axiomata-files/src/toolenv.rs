@@ -12,7 +12,7 @@
 //! search path the editor itself looks for programs on, so a server's
 //! `#!/usr/bin/env node` finds the same `node` the editor would.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -184,31 +184,49 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
 /// The variable by which rustup is told a toolchain; it then reads no file for one.
 const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 
-/// Has `command`, which starts `program` in the folder `cwd`, run with the Rust toolchain the project there names, and
-/// with none it brings along. For whoever starts `cargo`, `rustc`, `rustfmt` or `rust-analyzer` in a project; for every
-/// other program it does nothing.
+/// Has `command`, which starts `program` in the folder `cwd`, run with the Rust toolchain the project there names,
+/// and with none it brings along. For whoever starts `cargo`, `rustfmt`, `rust-analyzer` or another of Rust's tools
+/// in a project; for a program of any other name it does nothing.
 ///
-/// Under rustup these are all rustup itself, which reads a `rust-toolchain.toml` from `cwd` up and starts the program of
-/// the toolchain it names. That can be a folder, so any program at all. Here the file is read first, and the name in it
-/// is set as `RUSTUP_TOOLCHAIN`, which rustup takes over any file. A file that leaves the toolchain to the user sets
-/// nothing.
+/// Under rustup these are all rustup itself, which reads a `rust-toolchain.toml` from `cwd` up and starts the program
+/// of the toolchain it names. That can be a folder, so any program at all. Here the file is read first, and the name
+/// in it is set as `RUSTUP_TOOLCHAIN`, which rustup takes over any file. A file that leaves the toolchain to the user
+/// sets nothing.
 ///
-/// To be called once `command` has its environment: a `RUSTUP_TOOLCHAIN` set there stays, as it counts before the file
-/// for rustup too. A toolchain the user set for a folder (`rustup override set`) does not count before it.
+/// What the caller sees to:
+///
+/// - `command` has its environment already, from [`apply`]: a `RUSTUP_TOOLCHAIN` set there stays, as it counts before
+///   the file for rustup too. One that `command` would only inherit is not seen here, and the project's replaces it,
+///   as it replaces one the user set for a folder (`rustup override set`).
+/// - `cwd` is the folder the tool starts in, as the tool sees it.
+/// - `program` is Rust's tool itself. Where `command` starts something else that starts the tool, such as a sandbox,
+///   it is still the tool that is named here, and the environment has to reach it.
+///
+/// It answers for the start of the tool, not for what the tool does then: `cargo` and `rust-analyzer` build the
+/// project, and a build runs the project's code.
 ///
 /// # Errors
 ///
 /// Why the program must not be started, to be shown: the file names a toolchain by a path, or cannot be read as one
-/// that does not.
+/// that does not, or `cwd` is no folder that can be found.
 pub fn set_toolchain(command: &mut Command, program: &Path, cwd: &Path) -> Result<(), String> {
     let named = toolchain(program, cwd)?;
     let is_set = command
         .get_envs()
-        .any(|(name, value)| name == RUSTUP_TOOLCHAIN && value.is_some());
+        .any(|(name, value)| is_rustup_toolchain(name) && value.is_some_and(|v| !v.is_empty()));
     if let Some(named) = named.filter(|_| !is_set) {
         command.env(RUSTUP_TOOLCHAIN, named);
     }
     Ok(())
+}
+
+/// Whether `name` is [`RUSTUP_TOOLCHAIN`] to the system.
+fn is_rustup_toolchain(name: &OsStr) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(RUSTUP_TOOLCHAIN)
+    } else {
+        name == RUSTUP_TOOLCHAIN
+    }
 }
 
 /// The toolchain to tell `program` in [`RUSTUP_TOOLCHAIN`] when it is started in the folder `cwd`, if any: the one the
@@ -221,15 +239,36 @@ pub fn set_toolchain(command: &mut Command, program: &Path, cwd: &Path) -> Resul
 ///
 /// # Errors
 ///
-/// Why the program may not be started: the file names no toolchain by a name alone.
+/// Why the program may not be started: the file names no toolchain by a name alone, or `cwd` is not found.
 fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
-    const RUST: [&str; 4] = ["cargo", "rust-analyzer", "rustc", "rustfmt"];
+    /// Every name rustup answers to in place of a toolchain's program.
+    const RUST: [&str; 13] = [
+        "cargo",
+        "cargo-clippy",
+        "cargo-fmt",
+        "cargo-miri",
+        "clippy-driver",
+        "rls",
+        "rust-analyzer",
+        "rust-gdb",
+        "rust-gdbgui",
+        "rust-lldb",
+        "rustc",
+        "rustdoc",
+        "rustfmt",
+    ];
     const FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 
     let name = program.file_stem().map(|name| name.to_string_lossy());
     if !name.is_some_and(|name| RUST.contains(&&*name.to_ascii_lowercase())) {
         return Ok(None);
     }
+    // The folders above are those rustup sees from the folder it stands in: on Unix that one has no link in its path,
+    // while Windows leaves it as it was written.
+    let found = std::path::absolute(cwd);
+    #[cfg(unix)]
+    let found = found.and_then(|cwd| cwd.canonicalize());
+    let cwd = found.map_err(|err| format!("{}: {err}", cwd.display()))?;
     // The nearest folder with one of them counts.
     let files = cwd.ancestors().find_map(|dir| {
         let missing = |file: &PathBuf| {
@@ -354,7 +393,12 @@ mod toolchain_tests {
                     continue;
                 }
                 std::fs::write(dir.join(file), text).unwrap();
-                for program in ["rustfmt", "/x/bin/rust-analyzer", "Cargo.exe"] {
+                for program in [
+                    "rustfmt",
+                    "/x/bin/rust-analyzer",
+                    "Cargo.exe",
+                    "cargo-clippy",
+                ] {
                     assert_eq!(told(program), expected, "{program}, {file}: {text}");
                 }
                 assert_eq!(told("prettier"), Ok(None));
@@ -402,10 +446,62 @@ mod toolchain_tests {
             told("rust-analyzer", Some("mine")).unwrap().unwrap(),
             "mine"
         );
+        assert_eq!(told("rust-analyzer", Some("")).unwrap().unwrap(), "nightly");
         assert_eq!(told("gopls", None).unwrap(), None);
         std::fs::write(&file, "[toolchain]\npath = 'tc'\n").unwrap();
         let why = told("rust-analyzer", None).unwrap_err();
         assert!(why.contains("rust-toolchain.toml"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// rustup stands in the folder itself and looks up from there, however the way to it was written.
+    #[cfg(unix)]
+    #[test]
+    fn the_toolchain_file_is_looked_for_from_where_the_folder_really_is() {
+        let dir = std::env::temp_dir().join(format!("axiomata-tc-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tools/deep")).unwrap();
+        std::fs::write(
+            dir.join("tools/rust-toolchain.toml"),
+            "[toolchain]\npath = 'tc'\n",
+        )
+        .unwrap();
+        let told = |cwd: &Path| toolchain(Path::new("cargo"), cwd);
+        assert_eq!(told(&dir), Ok(None));
+        std::os::unix::fs::symlink("tools/deep", dir.join("app")).unwrap();
+        assert!(told(&dir.join("app")).is_err());
+        let here = std::env::current_dir().unwrap();
+        let up: PathBuf = here.ancestors().skip(1).map(|_| "..").collect();
+        let below_root = dir.canonicalize().unwrap();
+        let relative = up.join(below_root.strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+        assert!(told(&relative.join("tools/deep")).is_err());
+        std::fs::write(
+            dir.join("tools/rust-toolchain.toml"),
+            "[toolchain]\nchannel = 'beta'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            told(&relative.join("tools/deep")),
+            Ok(Some("beta".to_owned()))
+        );
+        assert!(told(&dir.join("gone")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name's case means nothing to Windows' environment, so one set in another counts.
+    #[cfg(windows)]
+    #[test]
+    fn a_toolchain_set_in_another_case_stays() {
+        let dir = std::env::temp_dir().join(format!("axiomata-tc-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rust-toolchain"), "nightly").unwrap();
+        let mut command = Command::new("cargo");
+        command.env("Rustup_Toolchain", "mine");
+        set_toolchain(&mut command, Path::new("cargo"), &dir).unwrap();
+        let values: Vec<_> = command.get_envs().filter_map(|(_, value)| value).collect();
+        assert_eq!(values, ["mine"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
