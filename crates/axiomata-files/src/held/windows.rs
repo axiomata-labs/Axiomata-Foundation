@@ -45,16 +45,17 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
-    FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FILE_TRAVERSE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileIdType,
-    FileStandardInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO,
+    FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
+    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK,
+    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, FileIdInfo, FileIdType, FileStandardInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
     GetFinalPathNameByHandleW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, OpenFileById, READ_CONTROL,
     SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS, VOLUME_NAME_NONE, WRITE_DAC,
 };
@@ -575,7 +576,8 @@ fn links(file: &File) -> Result<Vec<u64>> {
     // Again where it was too short, or names were added in between.
     for _ in 0..8 {
         let mut status = IO_STATUS_BLOCK::default();
-        // SAFETY: the buffer and its length belong together.
+        // SAFETY: the buffer and its length belong together. The call waits for its answer, on a handle opened for
+        // overlapped use too (`IoIsOperationSynchronous`), so nothing is written to either once it has returned.
         let result = unsafe {
             NtQueryInformationFile(
                 file.as_raw_handle(),
@@ -1071,11 +1073,25 @@ fn described(text: &str) -> io::Result<Local> {
 
 /// See [`make_private_dir`](super::make_private_dir).
 pub(super) fn make_private_dir(path: &Path) -> Result<()> {
-    /// The administrators and the system, by the numbers they have on every machine: they own what an elevated program
-    /// makes, and nothing is kept from them.
-    const TRUSTED: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
-
-    std::fs::create_dir_all(path)?;
+    let user = user()?;
+    let list = described(&format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"))?;
+    if let Some(above) = path.parent() {
+        std::fs::create_dir_all(above)?;
+    }
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: list.0,
+        bInheritHandle: 0,
+    };
+    let name = wide(path.as_os_str());
+    // Private from the start: nobody gets in between.
+    // SAFETY: the path ends with a zero, and the descriptor lives through the call.
+    if unsafe { CreateDirectoryW(name.as_ptr(), &raw const security) } == 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(err.into());
+        }
+    }
     let folder = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | READ_CONTROL | WRITE_DAC)
         .share_mode(SHARE_ALL)
@@ -1084,16 +1100,49 @@ pub(super) fn make_private_dir(path: &Path) -> Result<()> {
     if stat(&folder)?.kind != Kind::Dir {
         return Err(not_plain());
     }
-    let user = user()?;
-    let owner = owner(&folder)?;
-    if owner != user && !TRUSTED.contains(&&*owner) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the folder belongs to another user",
-        )
-        .into());
+    check_owner(&folder, &user)?;
+    set_access(&folder, &list)?;
+    // Only now nobody else can add anything.
+    check_owners(path, &user)
+}
+
+/// Fails where something in the folder at `path`, however deep, belongs to somebody else than `user`. Links are not
+/// followed.
+fn check_owners(path: &Path, user: &str) -> Result<()> {
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            let entry = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+                .share_mode(SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            check_owner(&entry, user)?;
+            if stat(&entry)?.kind == Kind::Dir {
+                folders.push(path);
+            }
+        }
     }
-    let list = described(&format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"))?;
+    Ok(())
+}
+
+/// Fails where the open entry belongs to neither `user` nor somebody nothing is kept from.
+fn check_owner(entry: &File, user: &str) -> Result<()> {
+    /// The administrators and the system, by the numbers they have on every machine: they own what an elevated program
+    /// makes.
+    const TRUSTED: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
+
+    let owner = owner(entry)?;
+    if owner == user || TRUSTED.contains(&&*owner) {
+        return Ok(());
+    }
+    let why = "the folder, or something in it, belongs to another user";
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, why).into())
+}
+
+/// Gives the open `folder` the access list of `list` alone, and hands it on to what is in there already.
+fn set_access(folder: &File, list: &Local) -> Result<()> {
     let (mut present, mut defaulted) = (0, 0);
     let mut access: *mut ACL = std::ptr::null_mut();
     // SAFETY: the descriptor is whole, and `access` points into it from now on.

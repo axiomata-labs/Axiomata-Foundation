@@ -13,7 +13,8 @@
 //! `#!/usr/bin/env node` finds the same `node` the editor would.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Variables kept by exact name.
@@ -176,6 +177,120 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
     command
         .env_clear()
         .envs(tool_env_from(std::env::vars_os(), search));
+}
+
+/// Why `program` may not be started in the folder `cwd`, if so: under rustup `rustfmt`, `cargo` and `rust-analyzer` are
+/// all rustup itself, which looks for a `rust-toolchain.toml` from there up and starts the program of the toolchain it
+/// names. By a name that is one the user installed, or one of Rust's own; by a path it is any program, the project's
+/// own or on another machine.
+pub(crate) fn toolchain_refused(program: &Path, cwd: &Path) -> Option<String> {
+    const RUST: [&str; 4] = ["cargo", "rust-analyzer", "rustc", "rustfmt"];
+    const FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+
+    let name = program.file_stem()?.to_str()?.to_ascii_lowercase();
+    if !RUST.contains(&&*name) {
+        return None;
+    }
+    // The nearest folder with one of them counts, and which of two rustup reads is its own to say.
+    let files = cwd.ancestors().find_map(|dir| {
+        let missing = |file: &PathBuf| {
+            std::fs::symlink_metadata(file)
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        };
+        let mut files = FILES.map(|file| dir.join(file)).to_vec();
+        files.retain(|file| !missing(file));
+        (!files.is_empty()).then_some(files)
+    })?;
+    let odd = files.iter().find(|file| !names_a_toolchain(file))?;
+    Some(format!(
+        "{} does not name its toolchain by a name alone, so no program of it is started",
+        crate::paths::path_for_programs(odd).display()
+    ))
+}
+
+/// Whether the toolchain file `file` names its toolchain by name.
+fn names_a_toolchain(file: &Path) -> bool {
+    const MOST_BYTES: u64 = 64 * 1024;
+
+    let real = match crate::paths::resolve_here(file, file) {
+        Ok(real) if real.is_file() => real,
+        _ => return false,
+    };
+    let mut text = String::new();
+    let read = std::fs::File::open(real)
+        .and_then(|file| file.take(MOST_BYTES + 1).read_to_string(&mut text));
+    // No name of a toolchain, a component or a target has one of these in it. A key can be written with escapes, but
+    // those need a `\`.
+    read.is_ok()
+        && text.len() as u64 <= MOST_BYTES
+        && text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .all(|line| !line.contains("path") && !line.contains(['/', '\\']))
+}
+
+#[cfg(test)]
+mod toolchain_tests {
+    use super::*;
+
+    #[test]
+    fn a_toolchain_the_project_names_by_a_path_is_not_started() {
+        let dir = std::env::temp_dir().join(format!("axiomata-toolchain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("crate").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let refused = |program: &str| toolchain_refused(Path::new(program), &src).is_some();
+        assert!(!refused("rustfmt"));
+        let file = dir.join("rust-toolchain.toml");
+        for (text, named) in [
+            (
+                "[toolchain]\nchannel = \"nightly-2026-01-01\"\ncomponents = [\"rustfmt\"]\n",
+                true,
+            ),
+            (
+                "# see docs/path.md\n[toolchain]\nchannel = \"1.90\"\n",
+                true,
+            ),
+            ("[toolchain]\npath = '\\\\server\\share\\tc'\n", false),
+            ("[toolchain]\npath = \"tc\"\n", false),
+            ("toolchain = { \"p\\u0061th\" = \"tc\" }\n", false),
+            ("[toolchain]\nchannel = \"/tmp/tc\"\n", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            for program in ["rustfmt", "/x/bin/rust-analyzer", "Cargo.exe"] {
+                assert_eq!(refused(program), !named, "{program}: {text}");
+            }
+            assert!(!refused("prettier"));
+        }
+        // The nearest one counts, and both of its names.
+        std::fs::write(src.join("rust-toolchain"), "stable\n").unwrap();
+        assert!(!refused("rustfmt"));
+        std::fs::write(src.join("rust-toolchain.toml"), "toolchain.path = 'tc'\n").unwrap();
+        assert!(refused("rustfmt"));
+        std::fs::remove_file(src.join("rust-toolchain.toml")).unwrap();
+        std::fs::write(src.join("rust-toolchain"), [0xff, 0xfe]).unwrap();
+        assert!(refused("rustfmt"));
+        // A folder of that name is none rustup could read.
+        std::fs::remove_file(src.join("rust-toolchain")).unwrap();
+        std::fs::create_dir(src.join("rust-toolchain")).unwrap();
+        assert!(refused("rustfmt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nothing here may ask for the other machine: the name cannot be one, and to be told so takes Windows seconds.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_place_of_the_toolchain_file_is_not_gone_to_another_machine() {
+        let dir = std::env::temp_dir().join(format!("axiomata-tc-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let away = r"\\axiomata.invalid\share\x";
+        std::os::windows::fs::symlink_file(away, dir.join("rust-toolchain.toml")).unwrap();
+        let started = std::time::Instant::now();
+        assert!(toolchain_refused(Path::new("rustfmt.exe"), &dir).is_some());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

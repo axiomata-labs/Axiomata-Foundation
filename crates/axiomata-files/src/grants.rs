@@ -55,12 +55,28 @@ impl Grant {
     /// # Errors
     ///
     /// [`FilesError::Io`] if the path no longer exists,
-    /// [`FilesError::Refused`] if it changed from file to folder or back.
+    /// [`FilesError::Refused`] if it changed from file to folder or back, or
+    /// a link on it leads elsewhere now: what was picked is given out, not
+    /// what somebody put in its place.
     pub fn root(&self) -> Result<Root, FilesError> {
-        match self.kind {
-            GrantKind::Folder => Root::dir(&self.path, LinkPolicy::Contained),
-            GrantKind::File => Root::single_file(&self.path),
+        let moved = || refused(&self.path, "a link leads elsewhere from here now");
+        // Before the root looks the path up: a link to another machine is not followed.
+        crate::paths::resolve_here(&self.path, &self.path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::PermissionDenied if cfg!(windows) => moved(),
+            _ => io(&self.path)(err),
+        })?;
+        let root = match self.kind {
+            GrantKind::Folder => Root::dir(&self.path, LinkPolicy::Contained)?,
+            GrantKind::File => Root::single_file(&self.path)?,
+        };
+        let real = match root.only_file() {
+            Some(name) => root.path().join(name),
+            None => root.path().to_path_buf(),
+        };
+        if real != self.path {
+            return Err(moved());
         }
+        Ok(root)
     }
 }
 
@@ -304,6 +320,40 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_in_place_of_what_was_picked_gives_out_nothing() {
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+
+        let dir = std::env::temp_dir().join(format!("axiomata-grant-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for folder in ["picked", "secret", "above/in"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        fs::write(dir.join("note.md"), "").unwrap();
+        fs::write(dir.join("secret/key"), "").unwrap();
+        fs::create_dir(dir.join("secret/in")).unwrap();
+        let store = GrantStore::new(dir.join("grants.json"));
+        let [folder, file, below] =
+            ["picked", "note.md", "above/in"].map(|path| store.grant(&dir.join(path)).unwrap());
+        for grant in [&folder, &file, &below] {
+            grant.root().unwrap();
+        }
+        fs::remove_dir(dir.join("picked")).unwrap();
+        symlink_dir(dir.join("secret"), dir.join("picked")).unwrap();
+        fs::remove_file(dir.join("note.md")).unwrap();
+        symlink_file(dir.join("secret/key"), dir.join("note.md")).unwrap();
+        fs::remove_dir_all(dir.join("above")).unwrap();
+        symlink_dir(dir.join("secret"), dir.join("above")).unwrap();
+        for grant in [&folder, &file, &below] {
+            let root = grant.root();
+            assert!(matches!(root, Err(FilesError::Refused { .. })), "{root:?}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

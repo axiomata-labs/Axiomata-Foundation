@@ -35,8 +35,8 @@ pub fn path_for_programs(path: &Path) -> Cow<'_, Path> {
 ///
 /// For a path or a link somebody else wrote. On Windows merely looking up `\\server\share` logs the user on there, and
 /// tells whoever runs that server what it takes to try their password. So each step is looked at before it is taken:
-/// only a drive, or the share `base` lies on itself, is gone to. A letter the user gave a share counts as a drive. On
-/// other systems nothing is refused.
+/// only a drive, or the share `base` lies on itself, is gone to. A letter the user gave a share counts as a drive. A
+/// link to `\x`, without a drive, is refused too: it can stand for either. On other systems nothing is refused.
 ///
 /// # Errors
 ///
@@ -52,43 +52,33 @@ pub fn resolve_here(base: &Path, path: &Path) -> io::Result<PathBuf> {
 /// is not there ends the way.
 #[cfg(windows)]
 pub(crate) fn stays_here(base: &Path, path: &Path) -> io::Result<()> {
-    use std::path::Component;
-
     /// As many as Windows itself follows.
     const MOST_LINKS: usize = 63;
 
-    let denied = |why: &'static str| Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
-    let mut path = path.to_path_buf();
+    if !is_here(base, path) {
+        return Err(elsewhere());
+    }
+    // As the calls of Windows read it, which know names (`NUL`, `x.`) a link's target does not go through.
+    let mut path = std::path::absolute(path)?;
     'links: for _ in 0..=MOST_LINKS {
         if !is_here(base, &path) {
-            return denied("the path leads to another machine");
+            return Err(elsewhere());
         }
-        let mut at = PathBuf::new();
-        let mut parts = path.components();
-        while let Some(part) = parts.next() {
-            match part {
-                Component::Prefix(_) | Component::RootDir => {
-                    at.push(part);
-                    continue;
-                }
-                Component::CurDir => continue,
-                Component::ParentDir => {
-                    at.pop();
-                    continue;
-                }
-                // Appended, `C:x` would take the place of the whole path.
-                Component::Normal(name) if name.to_string_lossy().contains(':') => {
-                    return denied("a name with a `:` in it");
-                }
-                Component::Normal(name) => at.push(name),
-            }
+        let (mut at, names) = steps(&path)?;
+        let mut names = names.into_iter();
+        while let Some(name) = names.next() {
+            let folder = at.clone();
+            at.push(name);
             match std::fs::symlink_metadata(&at) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     let target = std::fs::read_link(&at)?;
-                    at.pop();
-                    at.push(target);
-                    at.push(parts.as_path());
-                    path = at;
+                    // `\x` is the drive's `x`, or a name of the system's own that can stand for the network: a link's
+                    // text does not tell which.
+                    if target.has_root() && !target.is_absolute() {
+                        return Err(elsewhere());
+                    }
+                    path = folder.join(target);
+                    path.extend(names);
                     continue 'links;
                 }
                 Ok(_) => {}
@@ -98,7 +88,42 @@ pub(crate) fn stays_here(base: &Path, path: &Path) -> io::Result<()> {
         }
         return Ok(());
     }
-    denied("too many links")
+    Err(denied("too many links"))
+}
+
+/// The root of `path`, and the names from there on. As in Windows `x\..` is nothing, whatever `x` is, a link or not
+/// there at all; the root is written `\\?\C:\`, so that each name stands for itself.
+#[cfg(windows)]
+fn steps(path: &Path) -> io::Result<(PathBuf, Vec<std::ffi::OsString>)> {
+    use std::path::Component;
+
+    let mut root = PathBuf::new();
+    let mut names = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => root.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                names.pop();
+            }
+            // Appended, `C:x` would take the place of the whole path.
+            Component::Normal(name) if name.to_string_lossy().contains(':') => {
+                return Err(denied("a name with a `:` in it"));
+            }
+            Component::Normal(name) => names.push(name.to_owned()),
+        }
+    }
+    Ok((as_resolved(&root).into_owned(), names))
+}
+
+#[cfg(windows)]
+fn denied(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why)
+}
+
+#[cfg(windows)]
+fn elsewhere() -> io::Error {
+    denied("the path leads to another machine")
 }
 
 /// Whether `path` starts on a drive or a volume of this machine, or on the share `base` lies on.
@@ -296,6 +321,59 @@ mod tests {
         }
         let missing = resolve_here(&base, Path::new("near/none")).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder that is not there, or a link, before a `..` hides nothing: Windows takes both away as text, and so does
+    /// the look at the way, however the path it starts with is written.
+    #[test]
+    fn the_way_is_read_as_windows_reads_it() {
+        let dir = std::env::temp_dir().join(format!("axiomata-files-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real/deep")).unwrap();
+        let resolved = dir.canonicalize().unwrap();
+        let plain = path_for_programs(&resolved).into_owned();
+        for (target, link) in [
+            (r"\\axiomata.invalid\share", "away"),
+            (r"missing\..\away", "hidden"),
+            (r"near\..\away", "beside"),
+            (r"missing\..\real", "found"),
+            (r"real\deep", "near"),
+            (r"near\..\real", "over"),
+            (r"\Windows", "rooted"),
+        ] {
+            std::os::windows::fs::symlink_dir(target, dir.join(link)).unwrap();
+        }
+        // By way of a link with a whole path in it, which is read without the `\\?\`.
+        std::os::windows::fs::symlink_dir(plain.join("hidden"), dir.join("whole")).unwrap();
+        let started = std::time::Instant::now();
+        for base in [&resolved, &plain] {
+            for path in [
+                "hidden",
+                "hidden/x",
+                "beside",
+                "whole",
+                "missing/../away",
+                "rooted",
+            ] {
+                let found = resolve_here(base, Path::new(path));
+                assert_eq!(
+                    found.unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied,
+                    "{path} from {}",
+                    base.display()
+                );
+            }
+            for path in ["found", "over", "missing/../real"] {
+                assert_eq!(
+                    resolve_here(base, Path::new(path)).unwrap(),
+                    resolved.join("real"),
+                    "{path} from {}",
+                    base.display()
+                );
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

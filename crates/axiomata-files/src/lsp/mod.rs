@@ -556,6 +556,12 @@ impl LspHost {
         if let Some(running) = lock(&self.inner).started(&key, page) {
             return Ok(running);
         }
+        if let Some(reason) = crate::toolenv::toolchain_refused(&program, root.path()) {
+            return Err(FilesError::Refused {
+                path: root.path().to_path_buf(),
+                reason,
+            });
+        }
         let Some(_counted) = Counted::up_to(MAX_STARTING, &self.starts) else {
             return Err(FilesError::Refused {
                 path: root.path().to_path_buf(),
@@ -1379,19 +1385,24 @@ fn documents_fit(method: &str, params: Option<&serde_json::Value>, root: &Root) 
         else {
             return false;
         };
-        // A closed document may be gone, with its folder: then its path alone is held to the root.
-        let gone = std::fs::symlink_metadata(&path)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        let given = if method == DID_CLOSE && gone {
-            inside(&path, root.path())
-        } else {
-            gives_out(&path, root)
-        };
-        if !given {
+        // Nothing outside is even looked up. A closed document may be gone, with its folder: then that will do.
+        if !inside(&path, root.path())
+            || !(method == DID_CLOSE && is_gone(&path, root) || gives_out(&path, root))
+        {
             return false;
         }
     }
     true
+}
+
+/// Whether nothing is at `path` any more, which lies in `root`; the way there is not gone to another machine.
+fn is_gone(path: &Path, root: &Root) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    paths::resolve_here(root.path(), folder)
+        .and_then(|folder| std::fs::symlink_metadata(folder.join(name)))
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Whether the file guard gives out `path` from `root`: inside it, no `..`, links as the root's policy allows.
@@ -1754,6 +1765,7 @@ pub fn overrides_path(axiomata_home: &Path) -> PathBuf {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    use crate::root::LinkPolicy;
 
     #[test]
     fn an_address_names_a_file_on_a_drive_and_nothing_else() {
@@ -1777,6 +1789,32 @@ mod windows_tests {
         ] {
             assert_eq!(page_uri_path(uri), None, "{uri}");
         }
+    }
+
+    /// Nothing here may ask for the other machine: the name cannot be one, and to be told so takes Windows seconds.
+    #[test]
+    fn a_document_behind_a_link_to_another_machine_is_not_looked_for() {
+        let dir = std::env::temp_dir().join(format!("axiomata-lsp-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::windows::fs::symlink_dir(r"\\axiomata.invalid\share", dir.join("away")).unwrap();
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        let folder = paths::path_for_programs(root.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        let fits = |method: &str, file: &str| {
+            let uri = format!("file:///{folder}/{file}");
+            let params = serde_json::json!({"textDocument": {"uri": uri}});
+            documents_fit(method, Some(&params), &root)
+        };
+        let started = Instant::now();
+        for method in [DID_CLOSE, "textDocument/didOpen", "textDocument/hover"] {
+            assert!(!fits(method, "away/x.rs"), "{method}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // One that is gone may still be closed.
+        assert!(fits(DID_CLOSE, "gone/x.rs"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

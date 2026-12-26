@@ -301,6 +301,9 @@ fn read_file(path: &Path, most: u64) -> Result<Vec<u8>> {
         what: path.display().to_string(),
         why,
     };
+    // The folder was looked at when it was named; what is in it, and where it leads, can have changed since.
+    #[cfg(windows)]
+    let path = &on_a_drive(path).map_err(|err| failed(err.to_string()))?;
     // Only a plain file, read no further than `most`: a device reports no length (`/dev/zero`), a pipe never ends.
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Err(failed("no plain file".to_owned()));
@@ -373,25 +376,33 @@ fn here(_text: &str, path: PathBuf) -> Result<PathBuf> {
 /// would log on to when it looks the path up. Nor one that only a letter of this machine stands for.
 #[cfg(windows)]
 fn here(text: &str, path: PathBuf) -> Result<PathBuf> {
+    match on_a_drive(&path) {
+        Ok(path) => Ok(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(path),
+        Err(err) => Err(Error::Source(format!("{text}: {err}"))),
+    }
+}
+
+/// `path` with its links resolved, written `C:\…`: only where it lies on a drive of this computer, and so does every
+/// step on the way.
+#[cfg(windows)]
+fn on_a_drive(path: &Path) -> std::io::Result<PathBuf> {
     use std::path::{Component, Prefix};
 
-    let refused = || Error::Source(format!("{text}: not a folder on a drive of this computer"));
-    let on_a_drive = |path: &Path| {
-        matches!(
-            path.components().next(),
-            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        )
+    let check = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+        {
+            Ok(())
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "not on a drive of this computer",
+        )),
     };
-    if !on_a_drive(&path) {
-        return Err(refused());
-    }
-    let path = match axiomata_files::resolve_here(&path, &path) {
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return Err(refused()),
-        found => found.unwrap_or(path),
-    };
-    if !on_a_drive(&path) {
-        return Err(refused());
-    }
+    check(path)?;
+    let path = axiomata_files::resolve_here(path, path)?;
+    check(&path)?;
     Ok(axiomata_files::path_for_programs(&path).into_owned())
 }
 
@@ -434,6 +445,12 @@ mod tests {
         std::os::windows::fs::symlink_dir(r"\\axiomata.invalid\share", &away).unwrap();
         let started = std::time::Instant::now();
         assert!(Source::parse(away.to_str().unwrap()).is_err());
+        // Nor by what is in the folder, or where the folder itself leads by now.
+        let there = r"\\axiomata.invalid\share\plugin.json";
+        std::os::windows::fs::symlink_file(there, dir.join("plugin.json")).unwrap();
+        for path in [dir.clone(), away, r"\\axiomata.invalid\share".into()] {
+            assert!(Source::Folder { path }.fetch_manifest().is_err());
+        }
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&dir);
     }

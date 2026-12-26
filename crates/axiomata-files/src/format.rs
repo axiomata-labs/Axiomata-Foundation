@@ -328,6 +328,12 @@ pub fn format(
                 formatter: spec.id.to_string(),
             });
         };
+        if let Some(message) = crate::toolenv::toolchain_refused(&program, &cwd) {
+            return Ok(Formatted::Failed {
+                formatter: spec.id.to_string(),
+                message,
+            });
+        }
         let args: Vec<String> = args
             .iter()
             .flat_map(|a| {
@@ -511,6 +517,20 @@ mod tests {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let root = Root::dir(&dir.join("project"), LinkPolicy::Contained).unwrap();
         (dir.clone(), root, dir.join("bin"))
+    }
+
+    /// One at a time: the tests run side by side, and more than [`MAX_RUNNING`] would be refused.
+    fn format(
+        root: &Root,
+        rel: &str,
+        language: &str,
+        text: &str,
+        overrides: &Overrides,
+        search: &[PathBuf],
+    ) -> Result<Formatted, FilesError> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|poison| poison.into_inner());
+        super::format(root, rel, language, text, overrides, search)
     }
 
     /// A path as a formatter gets it.
@@ -735,6 +755,40 @@ mod tests {
             panic!()
         };
         assert!(text.starts_with("--config "), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rustfmt_is_not_started_where_the_project_names_a_toolchain_by_its_path() {
+        let (dir, root, bin) = setup("toolchain");
+        program(&bin, "rustfmt", "echo ran");
+        let run = || {
+            let search = std::slice::from_ref(&bin);
+            format(
+                &root,
+                "src/a.rs",
+                "rust",
+                "x",
+                &Overrides::default(),
+                search,
+            )
+            .unwrap()
+        };
+        let ran = run();
+        assert!(
+            matches!(&ran, Formatted::Done { text, .. } if text.trim() == "ran"),
+            "{ran:?}"
+        );
+        std::fs::write(
+            root.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = 'tc'\n",
+        )
+        .unwrap();
+        let refused = run();
+        assert!(
+            matches!(&refused, Formatted::Failed { message, .. } if message.contains("rust-toolchain.toml")),
+            "{refused:?}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

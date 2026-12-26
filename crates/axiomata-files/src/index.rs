@@ -135,17 +135,21 @@ pub(crate) fn walk_files(root: &Root, mut visit: impl FnMut(&str) -> ControlFlow
     false
 }
 
-/// Whether each ignore file in `dir` is a regular one, or a link to one: the walk opens them by their paths, and would
-/// wait for a pipe's writer, or log on to the machine a link leads to.
+/// Whether the walk can open each ignore file in `dir`, which it does by their paths: it would wait for a pipe's
+/// writer, or log on to the machine a link leads to. A folder of that name holds nothing up, and no rules.
 fn rules_are_files(root: &Path, dir: &Path) -> bool {
-    [".gitignore", ".ignore"].iter().all(|name| {
+    let plain = |meta: &std::fs::Metadata| meta.is_file() || meta.is_dir();
+    // Read by the walk itself elsewhere than on Windows alone.
+    let exclude = cfg!(not(windows)).then_some(".git/info/exclude");
+    let mut names = [".gitignore", ".ignore"].into_iter().chain(exclude);
+    names.all(|name| {
         let file = dir.join(name);
         match std::fs::symlink_metadata(&file) {
             Ok(meta) if meta.is_symlink() => match resolve_here(root, &file) {
-                Ok(real) => real.is_file(),
+                Ok(real) => real.metadata().is_ok_and(|meta| plain(&meta)),
                 Err(err) => err.kind() == std::io::ErrorKind::NotFound,
             },
-            Ok(meta) => meta.is_file(),
+            Ok(meta) => plain(&meta),
             // Not there, or not to be read by the walk either.
             Err(_) => true,
         }
@@ -246,6 +250,21 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_folder_called_like_a_file_of_rules_hides_nothing() {
+        let dir = temp_dir("axiomata-index-named");
+        for folder in [".ignore", "sub/.gitignore"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        fs::write(dir.join("a.md"), "").unwrap();
+        fs::write(dir.join("sub/b.md"), "").unwrap();
+        let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
+        let index = index_files(&root).unwrap();
+        assert_eq!(index.files, vec!["a.md", "sub/b.md"]);
+        assert!(!index.truncated);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_with_a_pipe_for_its_rules_holds_nothing_up() {
@@ -260,6 +279,9 @@ mod tests {
             assert!(made.unwrap().success());
         };
         fifo("odd/.ignore");
+        fs::create_dir_all(dir.join("repo/.git/info")).unwrap();
+        fs::write(dir.join("repo/x.md"), "").unwrap();
+        fifo("repo/.git/info/exclude");
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
         assert_eq!(index_files(&root).unwrap().files, vec!["a.md"]);
         fifo(".gitignore");

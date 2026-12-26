@@ -374,8 +374,8 @@ impl std::os::windows::io::AsHandle for Dir {
 ///
 /// # Errors
 ///
-/// [`Why::NotPlain`] where a link or a file is in its place; [`Why::Other`] where the folder belongs to another user, or
-/// its access cannot be changed; see [`Why`] for the rest.
+/// [`Why::NotPlain`] where a link or a file is in its place; [`Why::Other`] where the folder or something in it belongs
+/// to another user, or its access cannot be changed; see [`Why`] for the rest.
 #[cfg(windows)]
 pub fn make_private_dir(path: &Path) -> Result<()> {
     imp::make_private_dir(path)

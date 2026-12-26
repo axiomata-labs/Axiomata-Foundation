@@ -98,11 +98,12 @@ pub(crate) fn replace(
     let mut tmp_name = OsString::from(".");
     tmp_name.push(name);
     tmp_name.push(TMP_SUFFIX);
-    let there = dir.stat(name).is_ok_and(|stat| stat.kind == Kind::File);
-    let mut file = if there {
-        dir.create_new_private(&tmp_name)
-    } else {
-        dir.create_new(&tmp_name)
+    let mut file = match dir.stat(name) {
+        Ok(stat) if stat.kind == Kind::File => dir.create_new_private(&tmp_name),
+        // Its access could not be kept: a link that came in between, a pipe, on Windows a file kept in the cloud.
+        Ok(_) => return Err(refused(rel, "not a regular file")),
+        Err(err) if err.why == Why::NotFound => dir.create_new(&tmp_name),
+        Err(err) => Err(err),
     }
     .map_err(fault(rel, target))?;
 
