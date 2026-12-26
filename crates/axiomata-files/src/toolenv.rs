@@ -198,7 +198,8 @@ const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 /// - `command` has its environment already, from [`apply`]: a `RUSTUP_TOOLCHAIN` set there stays, as it counts before
 ///   the file for rustup too. One that `command` would only inherit is not seen here, and the project's replaces it,
 ///   as it replaces one the user set for a folder (`rustup override set`).
-/// - `cwd` is the folder the tool starts in, as the tool sees it.
+/// - `cwd` is the folder the tool starts in, by a path that leads to it here, as the files are read from this machine's
+///   disk. Where a sandbox shows the tool the project in another place, it is still the folder here.
 /// - `program` is Rust's tool itself. Where `command` starts something else that starts the tool, such as a sandbox,
 ///   it is still the tool that is named here, and the environment has to reach it.
 ///
@@ -208,7 +209,7 @@ const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 /// # Errors
 ///
 /// Why the program must not be started, to be shown: the file names a toolchain by a path, or cannot be read as one
-/// that does not, or `cwd` is no folder that can be found.
+/// that does not, or the way to `cwd` cannot be followed or leads to another machine.
 pub fn set_toolchain(command: &mut Command, program: &Path, cwd: &Path) -> Result<(), String> {
     let named = toolchain(program, cwd)?;
     let is_set = command
@@ -239,7 +240,7 @@ fn is_rustup_toolchain(name: &OsStr) -> bool {
 ///
 /// # Errors
 ///
-/// Why the program may not be started: the file names no toolchain by a name alone, or `cwd` is not found.
+/// Why the program may not be started: the file names no toolchain by a name alone, or `cwd` cannot be followed.
 fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
     /// Every name rustup answers to in place of a toolchain's program.
     const RUST: [&str; 13] = [
@@ -264,10 +265,12 @@ fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     // The folders above are those rustup sees from the folder it stands in: on Unix that one has no link in its path,
-    // while Windows leaves it as it was written.
+    // while Windows leaves it as it was written. There a link on the way could lead to another machine, too.
     let found = std::path::absolute(cwd);
     #[cfg(unix)]
     let found = found.and_then(|cwd| cwd.canonicalize());
+    #[cfg(windows)]
+    let found = found.and_then(|cwd| crate::paths::stays_here(&cwd, &cwd).map(|()| cwd));
     let cwd = found.map_err(|err| format!("{}: {err}", cwd.display()))?;
     // The nearest folder with one of them counts.
     let files = cwd.ancestors().find_map(|dir| {
@@ -516,6 +519,10 @@ mod toolchain_tests {
         std::os::windows::fs::symlink_file(away, dir.join("rust-toolchain.toml")).unwrap();
         let started = std::time::Instant::now();
         assert!(toolchain(Path::new("rustfmt.exe"), &dir).is_err());
+        // Nor by a link on the way to the folder.
+        std::os::windows::fs::symlink_dir(away, dir.join("app")).unwrap();
+        let below = dir.join("app").join("src");
+        assert!(toolchain(Path::new("rustfmt.exe"), &below).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
