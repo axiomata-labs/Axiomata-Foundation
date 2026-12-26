@@ -20,13 +20,24 @@ env:
 
 jobs:
   test:
-    name: files, projects, plugin (${{ matrix.os }})
+    name: ${{ matrix.part }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
+        # Beside each other: the plugin's runtime alone compiles longer than all the rest.
+        part: [files, plugin, clippy]
+        include:
+          - part: files
+            run: cargo test --locked --no-fail-fast -p axiomata-files -p axiomata-projects
+          - part: plugin
+            run: cargo test --locked --no-fail-fast -p axiomata-plugin
+          - part: clippy
+            run: >-
+              cargo clippy --locked -p axiomata-files -p axiomata-projects -p axiomata-plugin --all-targets
+              -- -D warnings
     steps:
       # The sources as they are: git would write every line end anew.
       - run: git config --global core.autocrlf false
@@ -39,16 +50,7 @@ jobs:
           components: clippy
       - name: short names, as Windows makes them on the system's drive
         run: fsutil 8dot3name set 0
-      - name: files
+      - name: ${{ matrix.part }}
         env:
           SHORT_NAMES_EXPECTED: 1
-        run: cargo test --locked -p axiomata-files
-      - name: projects
-        if: success() || failure()
-        run: cargo test --locked -p axiomata-projects
-      - name: plugin
-        if: success() || failure()
-        run: cargo test --locked -p axiomata-plugin
-      - name: clippy
-        if: success() || failure()
-        run: cargo clippy --locked -p axiomata-files -p axiomata-projects -p axiomata-plugin --all-targets -- -D warnings
+        run: ${{ matrix.run }}

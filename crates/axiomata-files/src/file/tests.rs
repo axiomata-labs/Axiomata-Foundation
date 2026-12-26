@@ -642,7 +642,7 @@ fn delete_needs_an_existing_file() {
 
 #[test]
 fn a_directory_swapped_for_a_symlink_after_the_guard_is_not_followed() {
-    use crate::testing::symlink;
+    use crate::testing::{remove_dir_link, symlink};
 
     use crate::pinned;
 
@@ -675,7 +675,7 @@ fn a_directory_swapped_for_a_symlink_after_the_guard_is_not_followed() {
         );
         assert!(!fx.outside.join(".inbox.md.axiomata-tmp").exists());
 
-        fs::remove_file(fx.dir.join("notes")).unwrap();
+        remove_dir_link(fx.dir.join("notes")).unwrap();
         fs::rename(fx.dir.join("notes-real"), fx.dir.join("notes")).unwrap();
     }
 }

@@ -197,7 +197,7 @@ impl Root {
         if meta.file_type().is_symlink() {
             return self.resolve_symlink(rel_path, entry);
         }
-        check_regular_file(rel_path, &meta, self.policy)?;
+        check_regular_file(rel_path, &entry, &meta, self.policy)?;
         Ok(Resolved {
             target: entry.clone(),
             entry,
@@ -248,7 +248,7 @@ impl Root {
             return Err(refused(rel_path, "symlink points outside the root"));
         }
         let meta = fs::metadata(&target).map_err(io(&target))?;
-        check_regular_file(rel_path, &meta, self.policy)?;
+        check_regular_file(rel_path, &target, &meta, self.policy)?;
         Ok(Resolved {
             entry,
             target,
@@ -287,6 +287,7 @@ pub(crate) fn validate_components(rel_path: &Path) -> Result<(), FilesError> {
 /// anywhere.
 fn check_regular_file(
     rel_path: &Path,
+    path: &Path,
     meta: &fs::Metadata,
     policy: LinkPolicy,
 ) -> Result<(), FilesError> {
@@ -296,19 +297,25 @@ fn check_regular_file(
     if !meta.is_file() {
         return Err(refused(rel_path, "not a regular file"));
     }
-    if policy == LinkPolicy::Strict && is_hard_linked(meta) {
+    if policy == LinkPolicy::Strict && names_at(path, meta).map_err(io(path))? > 1 {
         return Err(refused(rel_path, "hard-linked files are refused"));
     }
     Ok(())
 }
 
+/// How many names the file at `path` has.
 #[cfg(unix)]
-fn is_hard_linked(meta: &fs::Metadata) -> bool {
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "on Windows the file must be opened for it"
+)]
+fn names_at(_path: &Path, meta: &fs::Metadata) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    meta.nlink() > 1
+    Ok(meta.nlink())
 }
 
-#[cfg(not(unix))]
-fn is_hard_linked(_meta: &fs::Metadata) -> bool {
-    false
+/// How many names the file at `path` has. What the standard library read of it does not say.
+#[cfg(windows)]
+fn names_at(path: &Path, _meta: &fs::Metadata) -> std::io::Result<u64> {
+    crate::held::links_at(path)
 }

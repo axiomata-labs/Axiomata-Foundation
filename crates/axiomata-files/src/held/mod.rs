@@ -48,9 +48,9 @@ mod tests;
 #[cfg(all(test, windows))]
 mod windows_tests;
 
-#[cfg(windows)]
-pub(crate) use imp::real_name;
 pub(crate) use imp::{create_private, open_plain, path_of};
+#[cfg(windows)]
+pub(crate) use imp::{links_at, real_name};
 
 /// What an entry is, a link itself rather than its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -43,21 +43,23 @@ pub enum Source {
     },
     /// A folder holding `plugin.json` and `plugin.wasm`, while a plugin is being written.
     Folder {
-        /// The folder's full path, its links resolved where it exists.
+        /// The folder's full path, its links resolved where it exists; on Windows written `C:\…`.
         path: PathBuf,
     },
 }
 
 impl Source {
     /// Reads what the user typed: `owner/repo`, `https://github.com/owner/repo`, an HTTPS address of a
-    /// `plugin.json`, or a folder (absolute, under `~`, or starting with `./` or `../`).
+    /// `plugin.json`, or a folder (absolute, under `~`, or starting with `./` or `../`; on Windows with `\` as well as
+    /// `/`, and only on a drive).
     ///
     /// # Errors
     ///
     /// [`Error::Source`] when the text is none of these. Among them: an `http://` address; an HTTPS address that does
     /// not read, has no host, carries a user, a password, a query or a fragment, or does not end in `/plugin.json`; an
     /// owner or repository name that is not 1–100 ASCII letters, digits, `-`, `_` and `.`, or starts with `.`; a folder
-    /// under `~` while no home folder is known; a folder path that cannot be made absolute.
+    /// under `~` while no home folder is known; a folder path that cannot be made absolute; on Windows a folder on
+    /// another machine (`\\server\share`), which is not even asked for.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         if let Some(rest) = text.strip_prefix("https://github.com/") {
@@ -87,20 +89,10 @@ impl Source {
         if text.starts_with("http://") {
             return Err(Error::Source("only HTTPS addresses".into()));
         }
-        if text.starts_with('/')
-            || text.starts_with("~/")
-            || text.starts_with("./")
-            || text.starts_with("../")
-        {
-            let written = match text.strip_prefix("~/") {
-                Some(rest) => home()?.join(rest),
-                None => PathBuf::from(text),
-            };
-            // One folder is one source however it was typed: `~/x`, `./x` and its full path alike.
-            let path = std::fs::canonicalize(&written)
-                .or_else(|_| std::path::absolute(&written))
-                .map_err(|err| Error::Source(format!("{text}: {err}")))?;
-            return Ok(Self::Folder { path });
+        if names_folder(text) {
+            return Ok(Self::Folder {
+                path: folder(text)?,
+            });
         }
         let mut parts = text.split('/');
         if let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) {
@@ -344,6 +336,56 @@ fn fetch_failed(what: &str, why: &str) -> Error {
     }
 }
 
+/// Whether `text` is written as a folder's path rather than as `owner/repo`.
+fn names_folder(text: &str) -> bool {
+    let starts = |starts: &[&str]| starts.iter().any(|start| text.starts_with(start));
+    starts(&["/", "~/", "./", "../"])
+        || cfg!(windows)
+            && (starts(&[r"~\", r".\", r"..\"])
+                || matches!(text.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()))
+}
+
+/// The folder `text` names. One folder is one source however it was typed: `~/x`, `./x` and its full path alike.
+fn folder(text: &str) -> Result<PathBuf> {
+    let below_home = text
+        .strip_prefix("~/")
+        .or_else(|| cfg!(windows).then(|| text.strip_prefix(r"~\")).flatten());
+    let written = match below_home {
+        Some(rest) => home()?.join(rest),
+        None => PathBuf::from(text),
+    };
+    let path =
+        std::path::absolute(&written).map_err(|err| Error::Source(format!("{text}: {err}")))?;
+    // Before the path is looked up: for a folder on another machine Windows would log on there.
+    #[cfg(windows)]
+    if !on_a_drive(&path) {
+        return Err(Error::Source(format!("{text}: not a folder on a drive")));
+    }
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    #[cfg(windows)]
+    let path = without_prefix(path);
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn on_a_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    )
+}
+
+/// Windows writes a resolved path `\\?\C:\…`; the user and other programs know it as `C:\…`.
+#[cfg(windows)]
+fn without_prefix(path: PathBuf) -> PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .filter(|path| on_a_drive(path))
+        .unwrap_or(path)
+}
+
 fn home() -> Result<PathBuf> {
     std::env::home_dir().ok_or_else(|| Error::Source("no home folder".into()))
 }
@@ -351,6 +393,35 @@ fn home() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::read_file;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_on_a_drive_is_one_source_and_one_on_another_machine_none() {
+        use super::Source;
+        let dir = std::env::temp_dir().join(format!("axiomata-plugin-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = dir.to_str().unwrap();
+        let source = Source::parse(typed).unwrap();
+        assert_eq!(Source::parse(&typed.replace('\\', "/")).unwrap(), source);
+        let shown = source.shown();
+        assert!(shown.as_bytes()[1..].starts_with(br":\"), "{shown}");
+        assert_eq!(Source::parse(&shown).unwrap(), source);
+        for relative in [r".\plugin", r"..\plugin", r"~\plugin", "~/plugin"] {
+            assert!(Source::parse(relative).is_ok(), "{relative}");
+        }
+        for other in [
+            r"\\server\share\plugin",
+            "//server/share/plugin",
+            r"~\\\server\share",
+            "~///server/share",
+            r"\\?\UNC\server\share",
+            r"\\.\C:\plugin",
+            "C:plugin",
+        ] {
+            assert!(Source::parse(other).is_err(), "{other}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_folder_s_file_is_read_only_when_plain_and_small_enough() {

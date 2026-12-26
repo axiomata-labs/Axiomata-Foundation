@@ -46,16 +46,9 @@ fn run(program: &str, args: &[&str]) -> String {
 }
 
 fn junction(link: &Path, target: &Path) {
-    run(
-        "cmd",
-        &[
-            "/c",
-            "mklink",
-            "/J",
-            link.to_str().unwrap(),
-            target.to_str().unwrap(),
-        ],
-    );
+    // `mklink` takes what follows a `/` for a switch.
+    let [link, target] = [link, target].map(|path| path.to_str().unwrap().replace('/', r"\"));
+    run("cmd", &["/c", "mklink", "/J", &link, &target]);
 }
 
 fn is_refused<T: std::fmt::Debug>(result: Result<T, FilesError>) -> bool {

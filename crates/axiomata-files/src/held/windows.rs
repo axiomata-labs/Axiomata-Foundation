@@ -601,6 +601,17 @@ pub(crate) fn real_name(path: &Path) -> io::Result<OsString> {
     own_name(&entry).map_err(|fault| fault.source)
 }
 
+/// How many names the entry at `path` has, a link's own.
+pub(crate) fn links_at(path: &Path) -> io::Result<u64> {
+    let entry = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let stat = stat_of(&entry).map_err(|fault| fault.source)?;
+    Ok(stat.links)
+}
+
 /// `name` in UTF-16, if it is one entry's name and nothing else.
 fn units_of(name: &OsStr) -> Result<Vec<u16>> {
     // What is no text cannot be asked for; it is only met in a listing, and there it is the entry's own.
