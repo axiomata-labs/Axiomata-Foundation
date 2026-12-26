@@ -1018,7 +1018,12 @@ fn caller_plugins(dir: &Path, limit: Duration) -> Plugins {
                     if !store.data().granted(HOST) {
                         return Err(wasmtime::format_err!("not granted: {HOST}"));
                     }
-                    let wait = || std::thread::sleep(Duration::from_millis(ms.into()));
+                    // On Windows a sleep of nothing still gives the processor away, for as long as others want it.
+                    let wait = || {
+                        if ms > 0 {
+                            std::thread::sleep(Duration::from_millis(ms.into()));
+                        }
+                    };
                     if off {
                         Plugged::off_the_clock(&mut store, wait);
                     } else {
@@ -1095,6 +1100,8 @@ fn a_plugin_that_asks_the_app_in_a_loop_still_ends_at_its_limit() {
     let limit = Duration::from_millis(100);
     let plugins = caller_plugins(dir.path(), limit);
     install_caller(&plugins, dir.path(), &[HOST]).expect("installed");
+    // Loaded before the time is taken: loading is not the plugin's time.
+    ask(&plugins, 0, false).expect("a call");
     let started = Instant::now();
     let err = plugins
         .call::<(), ()>("caller", "pester", ())
