@@ -70,12 +70,19 @@ pub const WIT: &str = include_str!("../wit/plugin.wit");
 
 /// The building blocks of a plugin's page, as the app draws them.
 pub mod ui {
-    // By name, not `*`: the generated `Host` trait and `add_to_linker` are the engine's wiring, not page blocks.
     pub use crate::bindings::axiomata::plugin::ui::{
         Action, Block, Button, Choice, Event, Field, Node, Page, Picture, Switch,
     };
+    // The engine's wiring, no page blocks. Public in 0.1.1, so it stays for as long as the version is a 0.1.
+    pub use crate::bindings::axiomata::plugin::ui::{
+        Host, HostWithStore, add_to_linker, add_to_linker_instance,
+    };
 }
 
+#[expect(
+    missing_docs,
+    reason = "the macro writes no docs for the wiring it generates"
+)]
 mod bindings {
     wasmtime::component::bindgen!({ path: "wit", world: "base" });
 }
