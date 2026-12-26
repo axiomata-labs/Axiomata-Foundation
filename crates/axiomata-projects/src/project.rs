@@ -2,6 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use axiomata_files::path_for_programs;
 use serde::{Deserialize, Serialize};
 
 use crate::git;
@@ -70,10 +71,17 @@ impl Project {
                 .components()
                 .all(|part| !matches!(part, Component::ParentDir));
         let text = folder.to_str().is_some_and(|text| !text.contains('\0'));
+        // One spelling for one folder, and one that programs take.
+        let folder = if cfg!(windows) {
+            path_for_programs(&folder).into_owned()
+        } else {
+            folder
+        };
         (plain && text).then_some(Self { folder })
     }
 
-    /// The project's main folder, its links resolved; a repository's is the one its worktrees were made from.
+    /// The project's main folder, its links resolved; a repository's is the one its worktrees were made from. On
+    /// Windows it is written as programs take it (`C:\Users\me\Glut`).
     #[must_use]
     pub fn folder(&self) -> &Path {
         &self.folder
@@ -127,7 +135,28 @@ impl From<Project> for Stored {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_has_a_drive_and_one_spelling() {
+        let project = Project::at(r"C:\dev\Glut".into()).unwrap();
+        assert_eq!(
+            Project::at(r"\\?\C:\dev\Glut".into()),
+            Some(project.clone())
+        );
+        assert_eq!(project.name(), "Glut");
+        let text = serde_json::to_string(&project).unwrap();
+        assert_eq!(text, r#"{"version":1,"folder":"C:\\dev\\Glut"}"#);
+        assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), project);
+        for other in [r"dev\Glut", r"\dev\Glut", "C:dev", r"C:\dev\..\Glut"] {
+            assert_eq!(Project::at(other.into()), None, "{other}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use std::ffi::OsStr;
 

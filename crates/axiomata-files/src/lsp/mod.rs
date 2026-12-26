@@ -89,11 +89,12 @@
 //! would refuse a second `initialize`.
 
 pub mod framing;
+#[cfg_attr(windows, path = "group_windows.rs")]
 mod group;
 pub mod servers;
 
 /// What the tests of this module and its parts share.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod scratch {
     use std::path::{Path, PathBuf};
 
@@ -135,11 +136,10 @@ use serde::Serialize;
 use crate::error::FilesError;
 use crate::file::{LARGE_FILE_BYTES, TextFile, Version, text_from_bytes};
 use crate::root::Root;
+use crate::{held, paths};
 use group::Group;
-use rustix::fs::{FileType, Mode, OFlags};
 use servers::{Overrides, Resolution};
 use std::io::Read as _;
-use std::os::unix::ffi::OsStrExt;
 
 /// How long a server may sit with no open document before it is stopped (L4).
 pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -603,7 +603,7 @@ impl LspHost {
         }
         // Asking and starting programs takes a while: not under the lock every message needs.
         drop(inner);
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = paths::home();
         let toolchain = servers::toolchain_roots(server, &program, &self.search, home.as_deref());
         let mut command = Command::new(&program);
         crate::toolenv::apply(&mut command, &self.search);
@@ -613,7 +613,7 @@ impl LspHost {
         }
         command
             .args(&args)
-            .current_dir(root.path())
+            .current_dir(paths::path_for_programs(root.path()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Servers log freely to stderr; nobody reads it, so it must not
@@ -683,7 +683,7 @@ impl LspHost {
         Ok(Started::Running {
             handle,
             server: server.to_string(),
-            root_path: root.path().to_path_buf(),
+            root_path: paths::path_for_programs(root.path()).into_owned(),
         })
     }
 
@@ -970,43 +970,28 @@ impl LspHost {
             path: path.to_path_buf(),
             reason: "not a regular file reached without links".into(),
         };
+        let failed = |fault: held::Fault| match fault.why {
+            held::Why::NotPlain => not_plain(),
+            _ => io(fault.source),
+        };
         // Opened once, and everything is checked on that open file: a path swapped
         // for a link between a check and a second open cannot redirect the read
         // (the invariant `pinned.rs` keeps for every root).
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let fd = rustix::fs::open(path, flags, Mode::empty()).map_err(|err| {
-            if err == rustix::io::Errno::LOOP {
-                not_plain()
-            } else {
-                io(err.into())
-            }
-        })?;
-        let stat = rustix::fs::fstat(&fd).map_err(|err| io(err.into()))?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        let mut file = held::open_plain(path).map_err(failed)?;
+        let stat = held::stat_of(&file).map_err(failed)?;
+        if stat.kind != held::Kind::File {
             return Err(not_plain());
         }
         // Where the open file really is: a link in a parent folder would show here.
-        #[cfg(target_os = "macos")]
-        let actual = rustix::fs::getpath(&fd).map_err(|err| io(err.into()))?;
-        // Linux has no `F_GETPATH`: its `/proc` names the open file the same way.
-        #[cfg(not(target_os = "macos"))]
-        let actual = {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::ffi::OsStringExt;
-            let link =
-                std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(io)?;
-            std::ffi::CString::new(link.into_os_string().into_vec()).map_err(|_| not_plain())?
-        };
-        if Path::new(std::ffi::OsStr::from_bytes(actual.as_bytes())) != path {
+        if held::path_of(&file).map_err(failed)? != path {
             return Err(not_plain());
         }
-        if stat.st_size as u64 > max_bytes {
+        if stat.size > max_bytes {
             return Err(FilesError::TooLarge {
                 path: path.to_path_buf(),
                 limit: max_bytes,
             });
         }
-        let mut file = std::fs::File::from(fd);
         let mut bytes = Vec::new();
         (&mut file)
             .take(max_bytes + 1)
@@ -1333,7 +1318,8 @@ fn initialize_fits(params: Option<&serde_json::Value>, root: &Path) -> bool {
             .get("rootUri")
             .is_none_or(|uri| uri.is_null() || names_root(uri, root))
         && params.get("rootPath").is_none_or(|path| {
-            path.is_null() || path.as_str().is_some_and(|p| Path::new(p) == root)
+            path.is_null() || path.as_str()
+                    .is_some_and(|p| *paths::as_resolved(Path::new(p)) == *root)
         })
         && params
             .get("workspaceFolders")
@@ -1579,8 +1565,14 @@ fn collect_locations(value: &serde_json::Value, out: &mut Vec<PathBuf>) {
 }
 
 /// The path of a `file://` URI, percent-decoded; `None` for anything else. As servers write it: for a URI the page
-/// sends, the host is stricter (see the module docs).
+/// sends, the host is stricter (see the module docs). On Windows it comes as the system writes a resolved path
+/// (`\\?\C:\Users\me`), to be compared with one.
 pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    paths::from_address(decoded(uri)?)
+}
+
+/// What follows the `//` of a `file://` URI, percent-decoded.
+fn decoded(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let mut bytes = Vec::with_capacity(rest.len());
     let mut chars = rest.bytes();
@@ -1596,8 +1588,7 @@ pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
             bytes.push(b);
         }
     }
-    let path = PathBuf::from(String::from_utf8(bytes).ok()?);
-    path.is_absolute().then_some(path)
+    String::from_utf8(bytes).ok()
 }
 
 /// What a plain `file://` URI holds unescaped besides letters and digits: what `encodeURIComponent` and a URL
@@ -1620,14 +1611,10 @@ fn page_uri_path(uri: &str) -> Option<PathBuf> {
     if !plain {
         return None;
     }
-    let path = file_uri_path(uri)?;
-    let text = path.to_str()?;
-    let parts_plain = !text.chars().any(char::is_control)
-        && text
-            .strip_prefix('/')?
-            .split('/')
-            .all(|part| !matches!(part, "" | "." | ".."));
-    parts_plain.then_some(path)
+    let text = decoded(uri)?;
+    let parts_plain =
+        !text.chars().any(char::is_control) && paths::plain_parts(text.strip_prefix('/')?);
+    parts_plain.then(|| paths::from_address(text)).flatten()
 }
 
 /// How long the longest of `since` has waited ([`Duration::ZERO`] for none).
@@ -1764,7 +1751,8 @@ pub fn overrides_path(axiomata_home: &Path) -> PathBuf {
     axiomata_home.join("lsp.json")
 }
 
-#[cfg(test)]
+// Their programs are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use scratch::Scratch;

@@ -282,10 +282,9 @@ fn refuses_a_fifo_instead_of_blocking_on_it() {
     assert_eq!(kind(read_text(&root, "pipe", MAX_READ_BYTES)), "Refused");
 }
 
-#[cfg(unix)]
 #[test]
 fn strict_refuses_every_symlink_and_hard_link() {
-    use std::os::unix::fs::symlink;
+    use crate::testing::symlink;
     let fx = Fixture::new();
     symlink(fx.dir.join("notes/inbox.md"), fx.dir.join("inner.md")).unwrap();
     symlink(fx.outside.join("secret.md"), fx.dir.join("outer.md")).unwrap();
@@ -317,10 +316,9 @@ fn strict_refuses_every_symlink_and_hard_link() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn contained_follows_an_inner_symlink_and_writes_through_to_its_target() {
-    use std::os::unix::fs::symlink;
+    use crate::testing::symlink;
     let fx = Fixture::new();
     symlink("notes/inbox.md", fx.dir.join("CLAUDE.md")).unwrap();
     let root = fx.root(LinkPolicy::Contained);
@@ -356,10 +354,9 @@ fn contained_follows_an_inner_symlink_and_writes_through_to_its_target() {
     assert!(fx.dir.join("notes/inbox.md").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn contained_refuses_links_that_leave_the_root_or_dangle() {
-    use std::os::unix::fs::symlink;
+    use crate::testing::symlink;
     let fx = Fixture::new();
     symlink(fx.outside.join("secret.md"), fx.dir.join("outer.md")).unwrap();
     symlink(&fx.outside, fx.dir.join("dir-link")).unwrap();
@@ -401,7 +398,6 @@ fn contained_refuses_links_that_leave_the_root_or_dangle() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn contained_allows_a_hard_link() {
     let fx = Fixture::new();
@@ -422,10 +418,9 @@ fn contained_allows_a_hard_link() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn never_follows_a_planted_temp_symlink() {
-    use std::os::unix::fs::symlink;
+    use crate::testing::symlink;
     let fx = Fixture::new();
     symlink(
         fx.outside.join("secret.md"),
@@ -548,7 +543,7 @@ fn the_deprecated_way_makes_one_folder_under_the_root_and_leaves_the_rest() {
 
     // What already has the name is the write's to judge, and no link is followed to make a folder.
     let outside = temp_dir("axiomata-files-outside");
-    std::os::unix::fs::symlink(outside.join("new"), fx.dir.join("linked")).unwrap();
+    crate::testing::symlink(outside.join("new"), fx.dir.join("linked")).unwrap();
     fs::write(fx.dir.join("file"), "x").unwrap();
     ensure_top_level_dir(&root, "linked/x.md").unwrap();
     ensure_top_level_dir(&root, "file/x.md").unwrap();
@@ -645,10 +640,9 @@ fn delete_needs_an_existing_file() {
     assert_eq!(kind(delete(&root, "notes")), "Refused");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_directory_swapped_for_a_symlink_after_the_guard_is_not_followed() {
-    use std::os::unix::fs::symlink;
+    use crate::testing::symlink;
 
     use crate::pinned;
 

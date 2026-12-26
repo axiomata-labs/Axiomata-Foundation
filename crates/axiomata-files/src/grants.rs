@@ -220,7 +220,7 @@ impl GrantStore {
         Ok(file)
     }
 
-    /// Writes the file atomically and owner-only (`0600`): it is a list of
+    /// Writes the file atomically and owner-only (`0600`, on Windows by its access list): it is a list of
     /// places on this machine, nobody else's business.
     fn save(&self, file: &GrantsFile) -> Result<(), FilesError> {
         let json = serde_json::to_string_pretty(file).map_err(|err| FilesError::Io {
@@ -231,16 +231,8 @@ impl GrantStore {
             fs::create_dir_all(dir).map_err(io(dir))?;
         }
         let tmp = self.path.with_extension("json.axiomata-tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let written = options
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(json.as_bytes()));
+        let written =
+            crate::held::create_private(&tmp).and_then(|mut f| f.write_all(json.as_bytes()));
         if let Err(source) = written {
             if source.kind() != std::io::ErrorKind::AlreadyExists {
                 let _ = fs::remove_file(&tmp);
@@ -355,14 +347,10 @@ mod tests {
         fs::write(dir.join("file-grants.json"), r#"{"version":9,"grants":[]}"#).unwrap();
         assert_eq!(store.list().unwrap_err().kind(), "Refused");
 
-        #[cfg(unix)]
-        {
-            fs::remove_file(dir.join("file-grants.json")).unwrap();
-            fs::write(dir.join("elsewhere.json"), r#"{"version":1,"grants":[]}"#).unwrap();
-            std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join("file-grants.json"))
-                .unwrap();
-            assert_eq!(store.list().unwrap_err().kind(), "Refused");
-        }
+        fs::remove_file(dir.join("file-grants.json")).unwrap();
+        fs::write(dir.join("elsewhere.json"), r#"{"version":1,"grants":[]}"#).unwrap();
+        crate::testing::symlink(dir.join("elsewhere.json"), dir.join("file-grants.json")).unwrap();
+        assert_eq!(store.list().unwrap_err().kind(), "Refused");
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -293,9 +293,14 @@ pub fn toolchain_roots(
             }
         }
         "pyright" => {
+            // Windows' installer names it `python` alone.
+            let python = ["python3", "python"]
+                .into_iter()
+                .find(|name| find_program(name, search).is_some())
+                .unwrap_or("python3");
             roots.extend(ask(
                 search,
-                "python3",
+                python,
                 &[
                     "-c",
                     "import sys; print(sys.base_prefix); print(sys.prefix)",
@@ -377,8 +382,8 @@ fn ask(search: &[PathBuf], program: &str, args: &[&str]) -> Vec<PathBuf> {
     }
     out.lines()
         .map(str::trim)
-        .filter(|l| l.starts_with('/'))
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .collect()
 }
 
@@ -388,15 +393,21 @@ pub fn search_path(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>) -> V
     let mut dirs: Vec<PathBuf> = path_var
         .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
-    let mut extra = vec![
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ];
+    let mut extra = Vec::new();
+    if cfg!(not(windows)) {
+        extra.push(PathBuf::from("/opt/homebrew/bin"));
+        extra.push(PathBuf::from("/usr/local/bin"));
+    }
     if let Some(home) = home {
         extra.push(home.join(".cargo/bin"));
         extra.push(home.join(".local/bin"));
         // The owner's Neovim tools (editor plan L15), last: prettier, stylua, language servers.
-        extra.push(home.join(".local/share/nvim/mason/bin"));
+        if cfg!(windows) {
+            extra.push(home.join("AppData/Roaming/npm"));
+            extra.push(home.join("AppData/Local/nvim-data/mason/bin"));
+        } else {
+            extra.push(home.join(".local/share/nvim/mason/bin"));
+        }
     }
     for dir in extra {
         if !dirs.contains(&dir) {
@@ -412,22 +423,61 @@ pub(crate) fn find_program(program: &str, search: &[PathBuf]) -> Option<PathBuf>
     if direct.is_absolute() {
         return is_executable(direct).then(|| direct.to_path_buf());
     }
-    if program.contains('/') {
+    if program.contains('/') || cfg!(windows) && program.contains(['\\', ':']) {
         // Relative paths would depend on the working directory; not accepted.
         return None;
     }
     search
         .iter()
-        .map(|dir| dir.join(program))
+        .flat_map(|dir| file_names(program).map(|name| dir.join(name)))
         .find(|p| is_executable(p))
 }
 
+/// The file names a program called `program` may have.
+#[cfg(not(windows))]
+fn file_names(program: &str) -> impl Iterator<Item = String> {
+    std::iter::once(program.to_owned())
+}
+
+/// The file names a program called `program` may have: with the ending of a program Windows starts. The bare name is
+/// none of them: npm puts a shell script of that name beside its `.cmd`.
+#[cfg(windows)]
+fn file_names(program: &str) -> impl Iterator<Item = String> {
+    let ends = is_program_name(Path::new(program));
+    let endings: &[&str] = if ends { &[""] } else { &PROGRAM_ENDINGS };
+    endings.iter().map(move |ending| match *ending {
+        "" => program.to_owned(),
+        ending => format!("{program}.{ending}"),
+    })
+}
+
+/// How the files of programs end on Windows, in the order they are looked for.
+#[cfg(windows)]
+const PROGRAM_ENDINGS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+
+#[cfg(windows)]
+fn is_program_name(path: &Path) -> bool {
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| {
+        PROGRAM_ENDINGS
+            .iter()
+            .any(|known| ending.eq_ignore_ascii_case(known))
+    })
+}
+
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    is_program_name(path) && path.is_file()
+}
+
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-#[cfg(test)]
+// Their programs are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::lsp::scratch::Scratch;
@@ -608,5 +658,32 @@ mod tests {
             .map(PathBuf::from)
             .to_vec()
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_is_found_by_the_endings_windows_starts() {
+        let dir =
+            std::env::temp_dir().join(format!("axiomata-files-programs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // npm's pair: a shell script without an ending, and what Windows starts.
+        for name in ["tool", "tool.cmd", "script", "other.exe", "other.cmd"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let search = [dir.clone()];
+        assert_eq!(find_program("tool", &search), Some(dir.join("tool.cmd")));
+        assert_eq!(find_program("other", &search), Some(dir.join("other.exe")));
+        assert_eq!(
+            find_program("other.cmd", &search),
+            Some(dir.join("other.cmd"))
+        );
+        for none in ["script", r"..\tool", "C:tool", "./tool"] {
+            assert_eq!(find_program(none, &search), None, "{none}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

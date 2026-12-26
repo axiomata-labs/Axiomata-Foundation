@@ -12,12 +12,31 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 base64.workspace = true
-# `process`: a language server is ended with the process group it leads.
-rustix = { workspace = true, features = ["process"] }
 notify.workspace = true
 ignore.workspace = true
 regex.workspace = true
 globset.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# `process`: a language server is ended with the process group it leads.
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+# The calls `rustix` makes elsewhere: folders by handle, access lists, and job objects for what a program started.
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
 
 # The documentation lints of the other crates; the rest of clippy's pedantic group is not yet applied here.
 [lints.rust]

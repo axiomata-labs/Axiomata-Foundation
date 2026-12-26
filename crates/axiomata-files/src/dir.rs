@@ -3,10 +3,9 @@
 //!
 //! The same discipline as the file service's own reads and writes: nothing is looked up by name
 //! twice. A folder is reached by walking from the root's directory one
-//! component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`, so a
-//! component that is (or turns into) a symlink fails the walk instead of
-//! leading out of the root; everything then happens relative to the
-//! descriptor held. Consequences worth knowing:
+//! component at a time (as in `pinned.rs`), so a component that is (or turns
+//! into) a symlink fails the walk instead of leading out of the root;
+//! everything then happens relative to the folder held. Consequences worth knowing:
 //!
 //! * a symlinked folder is listed as a link and cannot be opened as a folder
 //!   here, even under [`LinkPolicy::Contained`](crate::LinkPolicy::Contained) — the tree shows it, the file
@@ -18,18 +17,15 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, RenameFlags};
-use rustix::io::Errno;
 use serde::Serialize;
 
 use crate::error::{FilesError, refused};
-use crate::pinned::{errno, pin};
+use crate::held::{self, Dir, Entry, Existing, Kind, Why};
+use crate::pinned::{fault, pin};
 use crate::root::{Root, validate_components};
 
 /// The most entries one listing returns; a folder with more says so (`truncated`).
@@ -78,14 +74,10 @@ pub struct Listing {
     pub truncated: bool,
 }
 
-const DIR_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::CLOEXEC);
-
 /// The folder `rel` (`""` for the root itself) opened by walking to it, plus
 /// the canonical-style path it stands for and the `.gitignore` rules met on the way.
 struct Walked {
-    dir: OwnedFd,
+    dir: Dir,
     path: PathBuf,
     ignores: Vec<Gitignore>,
 }
@@ -104,14 +96,12 @@ fn normal_components(rel: &str) -> Result<Vec<&OsStr>, FilesError> {
 
 fn walk_to(root: &Root, rel: &str) -> Result<Walked, FilesError> {
     let names = normal_components(rel)?;
-    let mut dir =
-        rustix::fs::open(root.path(), DIR_FLAGS, Mode::empty()).map_err(errno(rel, root.path()))?;
+    let mut dir = Dir::open_root(root.path()).map_err(fault(rel, root.path()))?;
     let mut path = root.path().to_path_buf();
     let mut ignores = Vec::new();
     ignores.extend(gitignore_in(&dir, &path));
     for name in names {
-        dir = rustix::fs::openat(&dir, name, DIR_FLAGS | OFlags::NOFOLLOW, Mode::empty())
-            .map_err(errno(rel, &path))?;
+        dir = dir.open_dir(name).map_err(fault(rel, &path))?;
         path.push(name);
         ignores.extend(gitignore_in(&dir, &path));
     }
@@ -119,16 +109,13 @@ fn walk_to(root: &Root, rel: &str) -> Result<Walked, FilesError> {
 }
 
 /// The `.gitignore` directly in `dir` (whose path is `path`), if there is a readable one.
-fn gitignore_in(dir: &OwnedFd, path: &Path) -> Option<Gitignore> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let fd = rustix::fs::openat(dir, ".gitignore", flags, Mode::empty()).ok()?;
-    let stat = rustix::fs::fstat(&fd).ok()?;
-    if FileType::from_raw_mode(stat.st_mode as RawMode) != FileType::RegularFile {
+fn gitignore_in(dir: &Dir, path: &Path) -> Option<Gitignore> {
+    let file = dir.open_file(OsStr::new(".gitignore")).ok()?;
+    if held::stat_of(&file).ok()?.kind != Kind::File {
         return None;
     }
     let mut text = String::new();
-    std::fs::File::from(fd)
-        .take(MAX_GITIGNORE_BYTES)
+    file.take(MAX_GITIGNORE_BYTES)
         .read_to_string(&mut text)
         .ok()?;
     let mut builder = GitignoreBuilder::new(path);
@@ -152,18 +139,12 @@ fn is_ignored(ignores: &[Gitignore], path: &Path, is_dir: bool) -> bool {
     false
 }
 
-fn kind_of(dir: &impl AsFd, name: &OsStr, d_type: FileType) -> (EntryKind, Option<u64>) {
-    let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok();
-    let file_type = match d_type {
-        FileType::Unknown => stat.map(|s| FileType::from_raw_mode(s.st_mode as RawMode)),
-        known => Some(known),
-    };
-    match file_type {
-        Some(FileType::RegularFile) => (EntryKind::File, stat.map(|s| s.st_size as u64)),
-        Some(FileType::Directory) => (EntryKind::Dir, None),
-        Some(FileType::Symlink) => (EntryKind::Link, None),
-        _ => (EntryKind::Other, None),
-    }
+/// What `entry` of `dir` is, where the listing did not say it.
+fn kind_of(dir: &Dir, entry: &Entry) -> Kind {
+    entry
+        .kind
+        .or_else(|| dir.stat(&entry.name).ok().map(|stat| stat.kind))
+        .unwrap_or(Kind::Other)
 }
 
 /// Lists the folder `rel` of `root` (`""` for the root itself). A root that
@@ -193,23 +174,26 @@ pub fn list_dir(root: &Root, rel: &str) -> Result<Listing, FilesError> {
         });
     }
     let walked = walk_to(root, rel)?;
-    let reader = rustix::fs::Dir::read_from(&walked.dir).map_err(errno(rel, &walked.path))?;
     let mut entries = Vec::new();
     let mut truncated = false;
-    for item in reader {
-        let item = item.map_err(errno(rel, &walked.path))?;
-        let raw = item.file_name().to_bytes();
-        if raw == b"." || raw == b".." {
-            continue;
-        }
-        let Ok(name) = std::str::from_utf8(raw) else {
+    for entry in walked.dir.entries().map_err(fault(rel, &walked.path))? {
+        let entry = entry.map_err(fault(rel, &walked.path))?;
+        let Some(name) = entry.name.to_str() else {
             continue;
         };
         if entries.len() >= MAX_LISTING {
             truncated = true;
             break;
         }
-        let (kind, size) = kind_of(&walked.dir, OsStr::new(name), item.file_type());
+        let (kind, size) = match kind_of(&walked.dir, &entry) {
+            Kind::File => {
+                let stat = walked.dir.stat(&entry.name).ok();
+                (EntryKind::File, stat.map(|stat| stat.size))
+            }
+            Kind::Dir => (EntryKind::Dir, None),
+            Kind::Link => (EntryKind::Link, None),
+            Kind::Other => (EntryKind::Other, None),
+        };
         let ignored = is_ignored(
             &walked.ignores,
             &walked.path.join(name),
@@ -273,12 +257,13 @@ fn entry_of<'a>(
 pub fn make_dir(root: &Root, rel: &str) -> Result<(), FilesError> {
     let full = root.path().join(rel);
     let pinned = entry_of(root, rel, &full)?;
-    rustix::fs::mkdirat(&pinned.dir, pinned.name, Mode::from_raw_mode(0o755)).map_err(|err| {
-        match err {
-            Errno::EXIST => refused(rel, "something with this name is already there"),
-            other => errno(rel, &full)(other),
-        }
-    })
+    pinned
+        .dir
+        .make_dir(pinned.name)
+        .map_err(|err| match err.why {
+            Why::Exists => refused(rel, "something with this name is already there"),
+            _ => fault(rel, &full)(err),
+        })
 }
 
 /// Makes the folder `rel` and every folder above it that is missing, one level at a time, each through the same
@@ -302,24 +287,23 @@ pub fn make_dirs(root: &Root, rel: &str) -> Result<(), FilesError> {
         level.push_str(&name.to_string_lossy());
         let full = root.path().join(&level);
         let pinned = entry_of(root, &level, &full)?;
-        let is_dir = |pinned: &crate::pinned::Pinned<'_>| {
-            rustix::fs::statat(&pinned.dir, pinned.name, AtFlags::SYMLINK_NOFOLLOW)
-                .map(|stat| FileType::from_raw_mode(stat.st_mode as RawMode) == FileType::Directory)
-        };
-        match is_dir(&pinned) {
-            Ok(true) => continue,
-            Ok(false) => return Err(refused(&level, "something other than a folder is there")),
-            Err(Errno::NOENT) => {}
-            Err(other) => return Err(errno(&level, &full)(other)),
+        let there = || pinned.dir.stat(pinned.name).map(|stat| stat.kind);
+        let not_a_folder = || refused(&level, "something other than a folder is there");
+        match there() {
+            Ok(Kind::Dir) => continue,
+            Ok(_) => return Err(not_a_folder()),
+            Err(err) if err.why == Why::NotFound => {}
+            Err(other) => return Err(fault(&level, &full)(other)),
         }
-        match rustix::fs::mkdirat(&pinned.dir, pinned.name, Mode::from_raw_mode(0o755)) {
+        match pinned.dir.make_dir(pinned.name) {
             Ok(()) => {}
             // Made by someone else in between: fine as long as it is a folder.
-            Err(Errno::EXIST) if is_dir(&pinned) == Ok(true) => {}
-            Err(Errno::EXIST) => {
-                return Err(refused(&level, "something other than a folder is there"));
+            Err(err) if err.why == Why::Exists => {
+                if !matches!(there(), Ok(Kind::Dir)) {
+                    return Err(not_a_folder());
+                }
             }
-            Err(other) => return Err(errno(&level, &full)(other)),
+            Err(other) => return Err(fault(&level, &full)(other)),
         }
     }
     Ok(())
@@ -369,17 +353,13 @@ pub fn rename_entry(root: &Root, from: &str, to: &str) -> Result<(), FilesError>
     let to_full = root.path().join(to);
     let source = entry_of(root, from, &from_full)?;
     let target = entry_of(root, to, &to_full)?;
-    rustix::fs::renameat_with(
-        &source.dir,
-        source.name,
-        &target.dir,
-        target.name,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(|err| match err {
-        Errno::EXIST => refused(to, "something with this name is already there"),
-        other => errno(from, &from_full)(other),
-    })
+    source
+        .dir
+        .rename(source.name, &target.dir, target.name, Existing::Refuse)
+        .map_err(|err| match err.why {
+            Why::Exists => refused(to, "something with this name is already there"),
+            _ => fault(from, &from_full)(err),
+        })
 }
 
 /// How many entries (files, links, folders) lie under the folder `rel`, for
@@ -403,7 +383,7 @@ pub fn count_tree(root: &Root, rel: &str) -> Result<usize, FilesError> {
 
 /// Counts into `count`; the whole walk — every level, not just this one — stops at [`MAX_COUNT`].
 fn count_in(
-    dir: &OwnedFd,
+    dir: &Dir,
     rel: &str,
     path: &Path,
     depth: usize,
@@ -412,21 +392,15 @@ fn count_in(
     if depth > MAX_DEPTH {
         return Err(refused(rel, "folder nesting is too deep"));
     }
-    for item in rustix::fs::Dir::read_from(dir).map_err(errno(rel, path))? {
-        let item = item.map_err(errno(rel, path))?;
-        let raw = item.file_name();
-        if raw.to_bytes() == b"." || raw.to_bytes() == b".." {
-            continue;
-        }
+    for entry in dir.entries().map_err(fault(rel, path))? {
+        let entry = entry.map_err(fault(rel, path))?;
         *count += 1;
         if *count >= MAX_COUNT {
             return Ok(());
         }
-        let name = OsStr::from_bytes(raw.to_bytes());
-        if kind_of(dir, name, item.file_type()).0 == EntryKind::Dir {
-            let child = rustix::fs::openat(dir, name, DIR_FLAGS | OFlags::NOFOLLOW, Mode::empty())
-                .map_err(errno(rel, path))?;
-            count_in(&child, rel, &path.join(name), depth + 1, count)?;
+        if kind_of(dir, &entry) == Kind::Dir {
+            let child = dir.open_dir(&entry.name).map_err(fault(rel, path))?;
+            count_in(&child, rel, &path.join(&entry.name), depth + 1, count)?;
             if *count >= MAX_COUNT {
                 return Ok(());
             }
@@ -448,49 +422,39 @@ fn count_in(
 pub fn delete_tree(root: &Root, rel: &str) -> Result<(), FilesError> {
     let full = root.path().join(rel);
     let pinned = entry_of(root, rel, &full)?;
-    let stat = rustix::fs::statat(&pinned.dir, pinned.name, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(errno(rel, &full))?;
-    if FileType::from_raw_mode(stat.st_mode as RawMode) != FileType::Directory {
-        return rustix::fs::unlinkat(&pinned.dir, pinned.name, AtFlags::empty())
-            .map_err(errno(rel, &full));
+    let crate::pinned::Pinned { dir, name } = pinned;
+    if dir.stat(name).map_err(fault(rel, &full))?.kind != Kind::Dir {
+        return dir.remove_file(name).map_err(fault(rel, &full));
     }
-    let child = rustix::fs::openat(
-        &pinned.dir,
-        pinned.name,
-        DIR_FLAGS | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(errno(rel, &full))?;
+    let child = dir.open_dir(name).map_err(fault(rel, &full))?;
     empty_dir(&child, rel, &full, 0)?;
-    rustix::fs::unlinkat(&pinned.dir, pinned.name, AtFlags::REMOVEDIR).map_err(|err| match err {
+    // Closed first: a folder held open keeps its name on some file systems of Windows.
+    drop(child);
+    dir.remove_dir(name).map_err(|err| match err.why {
         // Something was written into the folder while it was emptied: it stays, with what is new.
-        Errno::NOTEMPTY => refused(rel, "the folder changed while it was being deleted"),
-        other => errno(rel, &full)(other),
+        Why::NotEmpty => refused(rel, "the folder changed while it was being deleted"),
+        _ => fault(rel, &full)(err),
     })
 }
 
-fn empty_dir(dir: &OwnedFd, rel: &str, path: &Path, depth: usize) -> Result<(), FilesError> {
+fn empty_dir(dir: &Dir, rel: &str, path: &Path, depth: usize) -> Result<(), FilesError> {
     if depth > MAX_DEPTH {
         return Err(refused(rel, "folder nesting is too deep"));
     }
-    // Names first, then removal: a directory stream is not read while it is changed.
-    let mut names = Vec::new();
-    for item in rustix::fs::Dir::read_from(dir).map_err(errno(rel, path))? {
-        let item = item.map_err(errno(rel, path))?;
-        let raw = item.file_name().to_bytes();
-        if raw != b"." && raw != b".." {
-            names.push((raw.to_vec(), item.file_type()));
-        }
-    }
-    for (raw, d_type) in names {
-        let name = OsStr::from_bytes(&raw);
-        if kind_of(dir, name, d_type).0 == EntryKind::Dir {
-            let child = rustix::fs::openat(dir, name, DIR_FLAGS | OFlags::NOFOLLOW, Mode::empty())
-                .map_err(errno(rel, path))?;
+    // Names first, then removal: a folder is not read while it is changed.
+    let entries: Vec<Entry> = dir
+        .entries()
+        .and_then(Iterator::collect)
+        .map_err(fault(rel, path))?;
+    for entry in entries {
+        let name = &entry.name;
+        if kind_of(dir, &entry) == Kind::Dir {
+            let child = dir.open_dir(name).map_err(fault(rel, path))?;
             empty_dir(&child, rel, &path.join(name), depth + 1)?;
-            rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR).map_err(errno(rel, path))?;
+            drop(child);
+            dir.remove_dir(name).map_err(fault(rel, path))?;
         } else {
-            rustix::fs::unlinkat(dir, name, AtFlags::empty()).map_err(errno(rel, path))?;
+            dir.remove_file(name).map_err(fault(rel, path))?;
         }
     }
     Ok(())
@@ -591,7 +555,7 @@ mod tests {
             Err(FilesError::Refused { .. })
         ));
         let outside = temp_dir("axiomata-dir-outside");
-        std::os::unix::fs::symlink(&outside, dir.join("out")).unwrap();
+        crate::testing::symlink(&outside, dir.join("out")).unwrap();
         let top = list_dir(&root, "").unwrap();
         assert_eq!(
             top.entries.iter().find(|e| e.name == "out").unwrap().kind,
@@ -664,7 +628,7 @@ mod tests {
         let (dir, root) = project();
         let outside = temp_dir("axiomata-dir-keep");
         fs::write(outside.join("precious.txt"), "keep").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("src/link")).unwrap();
+        crate::testing::symlink(&outside, dir.join("src/link")).unwrap();
         delete_tree(&root, "src").unwrap();
         assert_eq!(
             fs::read_to_string(outside.join("precious.txt")).unwrap(),
@@ -778,7 +742,7 @@ mod tests {
         make_parent_dirs(&root, "top.md").unwrap();
         // A parent already there is the write's to judge, as before: a link inside a contained root, version-control
         // data.
-        std::os::unix::fs::symlink(dir.join("src"), dir.join("inside")).unwrap();
+        crate::testing::symlink(dir.join("src"), dir.join("inside")).unwrap();
         fs::create_dir_all(dir.join(".git/hooks")).unwrap();
         make_parent_dirs(&root, "inside/new.md").unwrap();
         make_parent_dirs(&root, ".git/hooks/x").unwrap();
@@ -807,7 +771,7 @@ mod tests {
             Err(FilesError::Refused { .. })
         ));
         let outside = temp_dir("axiomata-dir-outside");
-        std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+        crate::testing::symlink(&outside, dir.join("linked")).unwrap();
         assert!(make_dirs(&root, "linked/inside").is_err());
         assert!(!outside.join("inside").exists());
         let _ = fs::remove_dir_all(outside);
@@ -853,7 +817,7 @@ mod tests {
         fs::write(dir.join("debug.log"), "").unwrap();
         let real = temp_dir("axiomata-dir-gitignore-real");
         fs::write(real.join("real-gitignore"), "*.log\n").unwrap();
-        std::os::unix::fs::symlink(real.join("real-gitignore"), dir.join(".gitignore")).unwrap();
+        crate::testing::symlink(real.join("real-gitignore"), dir.join(".gitignore")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
         let listing = list_dir(&root, "").unwrap();
         let log = listing
@@ -869,6 +833,7 @@ mod tests {
         let _ = fs::remove_dir_all(real);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_gitignore_is_not_read_and_does_not_block() {
         let dir = temp_dir("axiomata-dir-gitignore-fifo");
@@ -923,7 +888,7 @@ mod tests {
         let (dir, root) = project();
         let outside = temp_dir("axiomata-dir-link-target");
         fs::write(outside.join("precious.txt"), "keep").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+        crate::testing::symlink(&outside, dir.join("linked")).unwrap();
         delete_tree(&root, "linked").unwrap();
         assert!(!dir.join("linked").exists());
         assert_eq!(
@@ -942,7 +907,7 @@ mod tests {
         fs::create_dir_all(outside.join("nested")).unwrap();
         fs::write(outside.join("a.txt"), "").unwrap();
         fs::write(outside.join("nested/b.txt"), "").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("src/linked")).unwrap();
+        crate::testing::symlink(&outside, dir.join("src/linked")).unwrap();
         let after = count_tree(&root, "src").unwrap();
         assert_eq!(
             after,
@@ -959,7 +924,7 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("sub/a.txt"), "hi").unwrap();
         let outside = temp_dir("axiomata-dir-strict-outside");
-        std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+        crate::testing::symlink(&outside, dir.join("linked")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Strict).unwrap();
         let top = list_dir(&root, "").unwrap();
         assert_eq!(

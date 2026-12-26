@@ -6,7 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use axiomata_files::path_for_programs;
 use axiomata_projects::{Project, project_of};
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+// Every link these tests make leads to a folder.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as symlink;
 
 /// A folder of the test's own in the temp folder, gone with it.
 struct Scratch(PathBuf);
@@ -18,7 +25,8 @@ impl Scratch {
         let name = format!("axiomata-projects-{}-{number}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         fs::create_dir_all(&dir).unwrap();
-        Self(dir.canonicalize().unwrap())
+        let dir = dir.canonicalize().unwrap();
+        Self(path_for_programs(&dir).into_owned())
     }
 
     /// A folder below it, made.
@@ -94,7 +102,7 @@ fn a_repositorys_main_folder_and_its_subfolders_are_one_project() {
     assert_eq!(scratch.project_of(&inner), Some(project));
     // Through a link from elsewhere it is the same one.
     let link = scratch.0.join("link");
-    std::os::unix::fs::symlink(&inner, &link).unwrap();
+    symlink(&inner, &link).unwrap();
     assert_eq!(scratch.main_of(&link), Some(main.clone()));
     // A repository inside is one of its own.
     let nested = scratch.repository("dev/Glut/vendor/other");
@@ -224,7 +232,7 @@ fn a_home_folder_kept_in_git_is_not_one_project_with_all_below_it() {
     assert_eq!(scratch.main_of(&project), Some(project));
     // A home folder given through a link is the same one.
     let link = scratch.0.join("link");
-    std::os::unix::fs::symlink(&home, &link).unwrap();
+    symlink(&home, &link).unwrap();
     let found = project_of(&plain, &link).unwrap();
     assert_eq!(found.folder(), plain);
     // A worktree of it is one project all the same, with its subfolders.
@@ -320,7 +328,7 @@ fn a_git_link_to_another_repositorys_git_folder_claims_only_its_own_folder() {
     let scratch = Scratch::new();
     let main = scratch.repository("dev/Glut");
     let linked = scratch.folder("dev/linked");
-    std::os::unix::fs::symlink(main.join(".git"), linked.join(".git")).unwrap();
+    symlink(main.join(".git"), linked.join(".git")).unwrap();
     assert_eq!(scratch.main_of(&linked), Some(linked));
 }
 

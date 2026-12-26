@@ -177,7 +177,11 @@ fn read_line(dir: &Path, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
+    // Every link these tests make stands for a file.
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
 
     use super::*;
 
@@ -274,6 +278,7 @@ mod tests {
         assert_eq!(scratch.main_of(""), Some(scratch.0.clone()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_in_place_of_a_git_file_holds_nothing_up() {
         let scratch = Scratch::new("fifo");
@@ -346,7 +351,11 @@ mod tests {
         assert_eq!(scratch.main_of("tree/a/b"), Some(scratch.path("main/a/b")));
         // A link there leads to no other folder.
         fs::remove_dir_all(scratch.path("main/a/b")).unwrap();
+        #[cfg(unix)]
         symlink(scratch.path("main/b"), scratch.path("main/a/b")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(scratch.path("main/b"), scratch.path("main/a/b"))
+            .unwrap();
         assert_eq!(scratch.main_of("tree/a/b"), Some(scratch.path("main")));
     }
 

@@ -168,8 +168,8 @@ fn does_not_follow_a_link_out_of_the_root() {
     let (dir, root) = tree(&[("inside.md", b"secret? no")]);
     let outside = temp_dir("axiomata-search-outside");
     fs::write(outside.join("secret.md"), "secret").unwrap();
-    std::os::unix::fs::symlink(&outside, dir.join("elsewhere")).unwrap();
-    std::os::unix::fs::symlink(outside.join("secret.md"), dir.join("alias.md")).unwrap();
+    crate::testing::symlink(&outside, dir.join("elsewhere")).unwrap();
+    crate::testing::symlink(outside.join("secret.md"), dir.join("alias.md")).unwrap();
     assert_eq!(run(&root, &query("secret")).0, vec!["inside.md:0:0-6"]);
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(outside);

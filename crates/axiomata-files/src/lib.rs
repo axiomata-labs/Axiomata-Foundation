@@ -22,11 +22,17 @@ pub mod error;
 pub mod file;
 pub mod format;
 pub mod grants;
+pub mod held;
 pub mod index;
 pub mod lsp;
+#[cfg(any(windows, test))]
+mod names;
+mod paths;
 mod pinned;
 pub mod root;
 pub mod search;
+#[cfg(test)]
+mod testing;
 pub mod toolenv;
 pub mod watch;
 
@@ -45,6 +51,7 @@ pub use file::{
 };
 pub use grants::{Grant, GrantKind, GrantStore};
 pub use index::{FileIndex, MAX_INDEX, index_files};
+pub use paths::path_for_programs;
 pub use root::{LinkPolicy, Root, RootResolver};
 pub use search::{FileMatches, LineMatch, MAX_MATCHES, SearchQuery, SearchSummary, search};
 pub use watch::{Change, ChangeKind, FileWatcher};

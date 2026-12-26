@@ -10,7 +10,10 @@
 //!   directory cannot redirect the path;
 //! * the entry itself must be a regular file or not exist yet — never a
 //!   directory, FIFO or device (reading a FIFO would block forever);
-//! * links follow the root's [`LinkPolicy`].
+//! * links follow the root's [`LinkPolicy`];
+//! * on Windows, every part of the path must be the entry's own name: no
+//!   short name (`GIT~1`), no stream (`file:x`), no device (`NUL`), no dot or
+//!   space at the end — what a caller judges by its name is what is opened.
 
 use std::ffi::OsString;
 use std::fs;
@@ -162,6 +165,8 @@ impl Root {
             }
         }
 
+        #[cfg(windows)]
+        self.only_own_names(rel_path)?;
         let full = self.dir.join(rel_path);
         let (Some(parent), Some(name)) = (full.parent(), full.file_name()) else {
             return Err(refused(rel_path, "path has no file name"));
@@ -200,6 +205,33 @@ impl Root {
         })
     }
 
+    /// Refuses a path with a part that names an entry by another name than its own.
+    #[cfg(windows)]
+    fn only_own_names(&self, rel_path: &Path) -> Result<(), FilesError> {
+        let mut path = self.dir.clone();
+        for part in rel_path.components() {
+            let Component::Normal(name) = part else {
+                continue;
+            };
+            path.push(name);
+            match crate::held::real_name(&path) {
+                Ok(real) => {
+                    let own = name
+                        .to_str()
+                        .zip(real.to_str())
+                        .is_some_and(|(name, real)| crate::names::is_own_name(name, real));
+                    if !own {
+                        return Err(refused(rel_path, "another name of an entry"));
+                    }
+                }
+                // Nothing there, so nothing below it either.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(source) => return Err(io(path)(source)),
+            }
+        }
+        Ok(())
+    }
+
     /// The symlink branch of [`Self::resolve_entry`]: refused outright under
     /// [`LinkPolicy::Strict`], followed under [`LinkPolicy::Contained`] if the
     /// target is an existing regular file inside this root.
@@ -227,11 +259,20 @@ impl Root {
 
 /// Rejects an absolute path, a `..` component, or a Windows drive prefix —
 /// before the file system is consulted, so nothing is created or walked for
-/// a path that was never acceptable.
+/// a path that was never acceptable. On Windows also a name that stands for
+/// something else (`crate::names`).
 pub(crate) fn validate_components(rel_path: &Path) -> Result<(), FilesError> {
     for component in rel_path.components() {
         match component {
-            Component::Normal(_) | Component::CurDir => {}
+            #[cfg(windows)]
+            Component::Normal(name) => {
+                if let Some(reason) = crate::names::not_plain(&name.to_string_lossy()) {
+                    return Err(refused(rel_path, reason));
+                }
+            }
+            #[cfg(not(windows))]
+            Component::Normal(_) => {}
+            Component::CurDir => {}
             Component::ParentDir => return Err(refused(rel_path, "`..` is not allowed")),
             Component::RootDir | Component::Prefix(_) => {
                 return Err(refused(rel_path, "path must be relative to its root"));

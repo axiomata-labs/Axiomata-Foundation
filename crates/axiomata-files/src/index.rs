@@ -172,7 +172,7 @@ mod tests {
         let outside = temp_dir("axiomata-index-outside");
         fs::write(outside.join("secret.md"), "x").unwrap();
         fs::write(dir.join("a.md"), "").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("elsewhere")).unwrap();
+        crate::testing::symlink(&outside, dir.join("elsewhere")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
         assert_eq!(index_files(&root).unwrap().files, vec!["a.md"]);
         let _ = fs::remove_dir_all(dir);
@@ -245,7 +245,7 @@ mod tests {
         // would be — even when its target is a plain file inside the same root.
         let dir = temp_dir("axiomata-index-file-link");
         fs::write(dir.join("real.md"), "content").unwrap();
-        std::os::unix::fs::symlink(dir.join("real.md"), dir.join("alias.md")).unwrap();
+        crate::testing::symlink(dir.join("real.md"), dir.join("alias.md")).unwrap();
         let root = Root::dir(&dir, LinkPolicy::Contained).unwrap();
         assert_eq!(index_files(&root).unwrap().files, vec!["real.md"]);
         let _ = fs::remove_dir_all(dir);

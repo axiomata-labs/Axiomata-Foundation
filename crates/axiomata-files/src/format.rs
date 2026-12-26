@@ -36,7 +36,9 @@ use serde::Serialize;
 
 use crate::error::FilesError;
 use crate::lsp::servers::{Override, Overrides, find_program};
+use crate::paths;
 use crate::root::Root;
+use crate::toolenv::nobodys_folder;
 
 /// Stands for the file's absolute path in a formatter's arguments.
 pub const FILE_PLACEHOLDER: &str = "{file}";
@@ -310,10 +312,13 @@ pub fn format(
         });
     };
     let cwd = match folder {
-        Some(folder) => file.parent().filter(|p| p.is_dir()).unwrap_or(folder),
-        None => Path::new("/"),
-    }
-    .to_path_buf();
+        Some(folder) => file
+            .parent()
+            .filter(|p| p.is_dir())
+            .unwrap_or(folder)
+            .to_path_buf(),
+        None => nobodys_folder(),
+    };
     let mut current = text.to_string();
     for step in &steps {
         let (program, args) = step.split_first().expect("steps are never empty");
@@ -329,8 +334,11 @@ pub fn format(
                     return prettier_config.clone();
                 }
                 vec![
-                    a.replace(FILE_PLACEHOLDER, &file.to_string_lossy())
-                        .replace(EDITION_PLACEHOLDER, &edition),
+                    a.replace(
+                        FILE_PLACEHOLDER,
+                        &paths::path_for_programs(&file).to_string_lossy(),
+                    )
+                    .replace(EDITION_PLACEHOLDER, &edition),
                 ]
             })
             .collect();
@@ -363,7 +371,7 @@ fn run_step(
     crate::toolenv::apply(&mut command, search);
     let mut child = command
         .args(args)
-        .current_dir(cwd)
+        .current_dir(paths::path_for_programs(cwd))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -437,6 +445,12 @@ fn run_step(
 /// `root` and no further: `--config <file>` for the first found (a
 /// `package.json` with a `"prettier"` key counts), else `--no-config`.
 fn prettier_config(file: &Path, root: &Path) -> Vec<String> {
+    let config = |file: &Path| {
+        let file = paths::path_for_programs(file)
+            .to_string_lossy()
+            .into_owned();
+        vec!["--config".into(), file]
+    };
     for dir in file.ancestors().skip(1) {
         if !dir.starts_with(root) {
             break;
@@ -444,7 +458,7 @@ fn prettier_config(file: &Path, root: &Path) -> Vec<String> {
         for name in PRETTIER_CONFIGS {
             let candidate = dir.join(name);
             if candidate.is_file() {
-                return vec!["--config".into(), candidate.to_string_lossy().into_owned()];
+                return config(&candidate);
             }
         }
         let package = dir.join("package.json");
@@ -453,7 +467,7 @@ fn prettier_config(file: &Path, root: &Path) -> Vec<String> {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .is_some_and(|json| json.get("prettier").is_some());
         if has_key {
-            return vec!["--config".into(), package.to_string_lossy().into_owned()];
+            return config(&package);
         }
     }
     vec![NO_CONFIG.into()]
@@ -481,7 +495,8 @@ fn rust_edition(file: &Path, root: &Path) -> String {
     DEFAULT_EDITION.to_string()
 }
 
-#[cfg(test)]
+// Their programs are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::root::LinkPolicy;

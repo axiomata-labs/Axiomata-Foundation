@@ -13,7 +13,7 @@
 //! `#!/usr/bin/env node` finds the same `node` the editor would.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Variables kept by exact name.
@@ -45,10 +45,81 @@ const KEPT: &[&str] = &[
     "JAVA_HOME",
     "GOPATH",
     "GOROOT",
+    // Windows: where the system, the user's folders and the programs are, and how programs end
+    #[cfg(windows)]
+    "SYSTEMROOT",
+    #[cfg(windows)]
+    "SYSTEMDRIVE",
+    #[cfg(windows)]
+    "WINDIR",
+    #[cfg(windows)]
+    "COMSPEC",
+    #[cfg(windows)]
+    "PATHEXT",
+    #[cfg(windows)]
+    "OS",
+    #[cfg(windows)]
+    "PROCESSOR_ARCHITECTURE",
+    #[cfg(windows)]
+    "NUMBER_OF_PROCESSORS",
+    #[cfg(windows)]
+    "TEMP",
+    #[cfg(windows)]
+    "TMP",
+    #[cfg(windows)]
+    "USERNAME",
+    #[cfg(windows)]
+    "USERPROFILE",
+    #[cfg(windows)]
+    "HOMEDRIVE",
+    #[cfg(windows)]
+    "HOMEPATH",
+    #[cfg(windows)]
+    "APPDATA",
+    #[cfg(windows)]
+    "LOCALAPPDATA",
+    #[cfg(windows)]
+    "PROGRAMDATA",
+    #[cfg(windows)]
+    "PROGRAMFILES",
+    #[cfg(windows)]
+    "PROGRAMFILES(X86)",
+    #[cfg(windows)]
+    "PROGRAMW6432",
 ];
 
 /// Always at the end of `PATH`.
-const SYSTEM_PATH: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+#[cfg(not(windows))]
+fn system_path() -> Vec<PathBuf> {
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        .map(PathBuf::from)
+        .to_vec()
+}
+
+/// Always at the end of `PATH`.
+#[cfg(windows)]
+fn system_path() -> Vec<PathBuf> {
+    let windows = windows_folder();
+    vec![windows.join("System32"), windows]
+}
+
+/// A folder no user's file can lie in, for a tool that must find no configuration around it.
+#[cfg(not(windows))]
+pub(crate) fn nobodys_folder() -> PathBuf {
+    PathBuf::from("/")
+}
+
+/// A folder no user's file can lie in, for a tool that must find no configuration around it. A drive's root is none:
+/// everyone may make a folder there.
+#[cfg(windows)]
+pub(crate) fn nobodys_folder() -> PathBuf {
+    windows_folder().join("System32")
+}
+
+#[cfg(windows)]
+fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+}
 
 /// Prefixes whose every variable is kept: locale categories, the XDG base
 /// folders, OpenSSL's trust store, and what macOS's CoreFoundation injects.
@@ -64,15 +135,18 @@ where
         .into_iter()
         .filter(|(key, _)| {
             key.to_str().is_some_and(|k| {
+                // Windows writes `Path` and `SystemRoot`, and tells names apart without case.
+                #[cfg(windows)]
+                let k = &*k.to_ascii_uppercase();
                 k != "PATH" && (KEPT.contains(&k) || KEPT_PREFIXES.iter().any(|p| k.starts_with(p)))
             })
         })
         .collect();
     // The system's own folders last: a script's `cat`, `sh` or `env` must be found.
     let mut path: Vec<PathBuf> = search.to_vec();
-    for dir in SYSTEM_PATH {
-        if !path.iter().any(|p| p == Path::new(dir)) {
-            path.push(PathBuf::from(dir));
+    for dir in system_path() {
+        if !path.contains(&dir) {
+            path.push(dir);
         }
     }
     if let Ok(joined) = std::env::join_paths(path) {
@@ -83,12 +157,18 @@ where
 
 /// Gives `command` the tool environment (see the module docs) in place of the app's own.
 pub fn apply(command: &mut Command, search: &[PathBuf]) {
+    // No window of its own opens for a tool.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
     command
         .env_clear()
         .envs(tool_env_from(std::env::vars_os(), search));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -124,6 +204,35 @@ mod tests {
         assert_eq!(
             env.last().unwrap().1,
             OsString::from("/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn names_count_without_case_and_secrets_stay_out() {
+        let ambient = [
+            ("SystemRoot", r"C:\Windows"),
+            ("Path", r"C:\elsewhere"),
+            ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            ("cargo_home", r"C:\cargo"),
+            ("Github_Token", "ghp_secret"),
+            ("NODE_OPTIONS", "--require evil.js"),
+        ]
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+        let env = tool_env_from(ambient, &[PathBuf::from(r"C:\tools")]);
+        let keys: Vec<&str> = env.iter().map(|(key, _)| key.to_str().unwrap()).collect();
+        assert_eq!(
+            keys,
+            ["SystemRoot", "ProgramFiles(x86)", "cargo_home", "PATH"]
+        );
+        let path = env.last().unwrap().1.to_str().unwrap();
+        assert!(
+            path.starts_with(r"C:\tools;") && path.contains("System32"),
+            "{path}"
         );
     }
 }
