@@ -1163,6 +1163,7 @@ mod tests {
         .unwrap();
         assert_eq!(thumbnail_in(&library, C), None);
         assert!(show("not-a-picture").is_err());
+        std::fs::remove_dir_all(&library).unwrap();
     }
 
     #[test]
