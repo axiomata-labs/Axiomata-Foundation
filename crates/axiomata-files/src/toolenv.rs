@@ -184,20 +184,28 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
 /// The variable by which rustup is told a toolchain; it then reads no file for one.
 const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 
-/// Tells `command`, which starts `program` in the folder `cwd` and has its environment already, the toolchain the
-/// project names ([`toolchain`]). One the app was started with counts before it, as it does for rustup; one the user set
-/// for a folder (`rustup override set`) does not.
+/// Has `command`, which starts `program` in the folder `cwd`, run with the Rust toolchain the project there names, and
+/// with none it brings along. For whoever starts `cargo`, `rustc`, `rustfmt` or `rust-analyzer` in a project; for every
+/// other program it does nothing.
+///
+/// Under rustup these are all rustup itself, which reads a `rust-toolchain.toml` from `cwd` up and starts the program of
+/// the toolchain it names. That can be a folder, so any program at all. Here the file is read first, and the name in it
+/// is set as `RUSTUP_TOOLCHAIN`, which rustup takes over any file. A file that leaves the toolchain to the user sets
+/// nothing.
+///
+/// To be called once `command` has its environment: a `RUSTUP_TOOLCHAIN` set there stays, as it counts before the file
+/// for rustup too. A toolchain the user set for a folder (`rustup override set`) does not count before it.
 ///
 /// # Errors
 ///
-/// As [`toolchain`].
-pub(crate) fn set_toolchain(
-    command: &mut Command,
-    program: &Path,
-    cwd: &Path,
-) -> Result<(), String> {
+/// Why the program must not be started, to be shown: the file names a toolchain by a path, or cannot be read as one
+/// that does not.
+pub fn set_toolchain(command: &mut Command, program: &Path, cwd: &Path) -> Result<(), String> {
     let named = toolchain(program, cwd)?;
-    if let Some(named) = named.filter(|_| std::env::var_os(RUSTUP_TOOLCHAIN).is_none()) {
+    let is_set = command
+        .get_envs()
+        .any(|(name, value)| name == RUSTUP_TOOLCHAIN && value.is_some());
+    if let Some(named) = named.filter(|_| !is_set) {
         command.env(RUSTUP_TOOLCHAIN, named);
     }
     Ok(())
@@ -371,6 +379,33 @@ mod toolchain_tests {
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
         assert_eq!(told("rustfmt"), Err(()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_gets_the_project_s_toolchain_unless_it_has_one() {
+        let dir = std::env::temp_dir().join(format!("axiomata-tc-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rust-toolchain.toml");
+        std::fs::write(&file, "[toolchain]\nchannel = 'nightly'\n").unwrap();
+        let told = |program: &str, own: Option<&str>| {
+            // The program that is started need not be the tool: a sandbox starts it.
+            let mut command = Command::new("sandbox");
+            command.envs(own.map(|own| (RUSTUP_TOOLCHAIN, own)));
+            set_toolchain(&mut command, Path::new(program), &dir)?;
+            let mut envs = command.get_envs();
+            Ok::<_, String>(envs.find_map(|(_, value)| value?.to_str().map(str::to_owned)))
+        };
+        assert_eq!(told("rust-analyzer", None).unwrap().unwrap(), "nightly");
+        assert_eq!(
+            told("rust-analyzer", Some("mine")).unwrap().unwrap(),
+            "mine"
+        );
+        assert_eq!(told("gopls", None).unwrap(), None);
+        std::fs::write(&file, "[toolchain]\npath = 'tc'\n").unwrap();
+        let why = told("rust-analyzer", None).unwrap_err();
+        assert!(why.contains("rust-toolchain.toml"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
