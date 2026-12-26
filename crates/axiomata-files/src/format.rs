@@ -328,12 +328,6 @@ pub fn format(
                 formatter: spec.id.to_string(),
             });
         };
-        if let Some(message) = crate::toolenv::toolchain_refused(&program, &cwd) {
-            return Ok(Formatted::Failed {
-                formatter: spec.id.to_string(),
-                message,
-            });
-        }
         let args: Vec<String> = args
             .iter()
             .flat_map(|a| {
@@ -377,6 +371,13 @@ fn run_step(
 ) -> Result<Result<String, String>, FilesError> {
     let mut command = Command::new(program);
     crate::toolenv::apply(&mut command, search);
+    match crate::toolenv::toolchain(program, cwd) {
+        Ok(Some(name)) => {
+            command.env(crate::toolenv::RUSTUP_TOOLCHAIN, name);
+        }
+        Ok(None) => {}
+        Err(why) => return Ok(Err(why)),
+    }
     command
         .args(args)
         .current_dir(paths::path_for_programs(cwd))
@@ -761,7 +762,15 @@ mod tests {
     #[test]
     fn rustfmt_is_not_started_where_the_project_names_a_toolchain_by_its_path() {
         let (dir, root, bin) = setup("toolchain");
-        program(&bin, "rustfmt", "echo ran");
+        program(
+            &bin,
+            "rustfmt",
+            if cfg!(windows) {
+                "echo ran %RUSTUP_TOOLCHAIN%"
+            } else {
+                "echo ran $RUSTUP_TOOLCHAIN"
+            },
+        );
         let run = || {
             let search = std::slice::from_ref(&bin);
             format(
@@ -774,16 +783,14 @@ mod tests {
             )
             .unwrap()
         };
+        let file = root.path().join("rust-toolchain.toml");
+        std::fs::write(&file, "[toolchain]\nchannel = 'nightly'\n").unwrap();
         let ran = run();
         assert!(
-            matches!(&ran, Formatted::Done { text, .. } if text.trim() == "ran"),
+            matches!(&ran, Formatted::Done { text, .. } if text.trim() == "ran nightly"),
             "{ran:?}"
         );
-        std::fs::write(
-            root.path().join("rust-toolchain.toml"),
-            "[toolchain]\npath = 'tc'\n",
-        )
-        .unwrap();
+        std::fs::write(&file, "[toolchain]\npath = 'tc'\n").unwrap();
         let refused = run();
         assert!(
             matches!(&refused, Formatted::Failed { message, .. } if message.contains("rust-toolchain.toml")),

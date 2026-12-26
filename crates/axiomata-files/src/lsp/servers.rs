@@ -361,6 +361,8 @@ fn ask(search: &[PathBuf], program: &str, args: &[&str]) -> Vec<PathBuf> {
     crate::toolenv::apply(&mut command, search);
     command
         .args(args)
+        // Not where the app happens to stand: rustup looks for a toolchain file from there up.
+        .current_dir(crate::toolenv::nobodys_folder())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());

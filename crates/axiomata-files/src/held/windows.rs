@@ -1083,7 +1083,9 @@ pub(super) fn make_private_dir(path: &Path) -> Result<()> {
         lpSecurityDescriptor: list.0,
         bInheritHandle: 0,
     };
-    let name = wide(path.as_os_str());
+    // Written `\\?\C:\…`: else a long one is refused.
+    let whole = std::path::absolute(path)?;
+    let name = wide(crate::paths::as_resolved(&whole).as_os_str());
     // Private from the start: nobody gets in between.
     // SAFETY: the path ends with a zero, and the descriptor lives through the call.
     if unsafe { CreateDirectoryW(name.as_ptr(), &raw const security) } == 0 {
@@ -1111,13 +1113,22 @@ pub(super) fn make_private_dir(path: &Path) -> Result<()> {
 fn check_owners(path: &Path, user: &str) -> Result<()> {
     let mut folders = vec![path.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder)? {
+        let entries = match std::fs::read_dir(folder) {
+            // Gone meanwhile: another process of the user's clears up.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
             let path = entry?.path();
             let entry = OpenOptions::new()
                 .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
                 .share_mode(SHARE_ALL)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)?;
+                .open(&path);
+            let entry = match entry {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                entry => entry?,
+            };
             check_owner(&entry, user)?;
             if stat(&entry)?.kind == Kind::Dir {
                 folders.push(path);

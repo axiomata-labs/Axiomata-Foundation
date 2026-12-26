@@ -626,6 +626,10 @@ fn a_private_folder_is_its_owner_s_with_all_that_is_in_it() {
     // The user and the system.
     assert_eq!(entries(&private), 2, "{}", access(&private));
     assert_eq!(entries(&private.join("new")), 2);
+    // One with a path longer than the older calls take.
+    let long = folder.0.join("l".repeat(120)).join("m".repeat(120));
+    super::make_private_dir(&long).unwrap();
+    super::make_private_dir(&long).unwrap();
     // Again, and where a link is in its place.
     super::make_private_dir(&private).unwrap();
     junction(&folder.0.join("link"), &private);

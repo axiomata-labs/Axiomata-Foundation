@@ -29,7 +29,7 @@ const KEPT: &[&str] = &[
     // Rust
     "CARGO_HOME",
     "RUSTUP_HOME",
-    "RUSTUP_TOOLCHAIN",
+    RUSTUP_TOOLCHAIN,
     // Python
     "VIRTUAL_ENV",
     "CONDA_PREFIX",
@@ -179,19 +179,29 @@ pub fn apply(command: &mut Command, search: &[PathBuf]) {
         .envs(tool_env_from(std::env::vars_os(), search));
 }
 
-/// Why `program` may not be started in the folder `cwd`, if so: under rustup `rustfmt`, `cargo` and `rust-analyzer` are
-/// all rustup itself, which looks for a `rust-toolchain.toml` from there up and starts the program of the toolchain it
-/// names. By a name that is one the user installed, or one of Rust's own; by a path it is any program, the project's
-/// own or on another machine.
-pub(crate) fn toolchain_refused(program: &Path, cwd: &Path) -> Option<String> {
+/// The variable by which rustup is told a toolchain; it then reads no file for one.
+pub(crate) const RUSTUP_TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
+
+/// The toolchain to tell `program` in [`RUSTUP_TOOLCHAIN`] when it is started in the folder `cwd`, if any: the one the
+/// project names in its `rust-toolchain.toml`.
+///
+/// Under rustup `rustfmt`, `cargo` and `rust-analyzer` are all rustup itself, which looks for that file from `cwd` up
+/// and starts the program of the toolchain it names. By a name that is one the user installed, or one of Rust's own;
+/// by a path it is any program, the project's own or on another machine. So the file is read here, and rustup gets a
+/// name.
+///
+/// # Errors
+///
+/// Why the program may not be started: the file names no toolchain by a name alone.
+pub(crate) fn toolchain(program: &Path, cwd: &Path) -> Result<Option<String>, String> {
     const RUST: [&str; 4] = ["cargo", "rust-analyzer", "rustc", "rustfmt"];
     const FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 
-    let name = program.file_stem()?.to_str()?.to_ascii_lowercase();
-    if !RUST.contains(&&*name) {
-        return None;
+    let name = program.file_stem().map(|name| name.to_string_lossy());
+    if !name.is_some_and(|name| RUST.contains(&&*name.to_ascii_lowercase())) {
+        return Ok(None);
     }
-    // The nearest folder with one of them counts, and which of two rustup reads is its own to say.
+    // The nearest folder with one of them counts.
     let files = cwd.ancestors().find_map(|dir| {
         let missing = |file: &PathBuf| {
             std::fs::symlink_metadata(file)
@@ -200,33 +210,65 @@ pub(crate) fn toolchain_refused(program: &Path, cwd: &Path) -> Option<String> {
         let mut files = FILES.map(|file| dir.join(file)).to_vec();
         files.retain(|file| !missing(file));
         (!files.is_empty()).then_some(files)
-    })?;
-    let odd = files.iter().find(|file| !names_a_toolchain(file))?;
-    Some(format!(
-        "{} does not name its toolchain by a name alone, so no program of it is started",
-        crate::paths::path_for_programs(odd).display()
-    ))
+    });
+    let mut channel = None;
+    // Both are held to it: where no name comes of them, rustup reads one itself.
+    for file in files.unwrap_or_default() {
+        let named = toolchain_text(&file).and_then(|text| {
+            // The older form: a name and nothing else.
+            let old = file.ends_with(FILES[0]) && is_toolchain(text.trim());
+            if old {
+                Some(Some(text.trim().to_owned()))
+            } else {
+                named_toolchain(&text)
+            }
+        });
+        let Some(named) = named else {
+            return Err(format!(
+                "{} does not name its toolchain by a name alone, so no program of it is started",
+                crate::paths::path_for_programs(&file).display()
+            ));
+        };
+        channel = channel.or(named);
+    }
+    Ok(channel)
 }
 
-/// Whether the toolchain file `file` names its toolchain by name.
-fn names_a_toolchain(file: &Path) -> bool {
+/// The content of the toolchain file `file`, if it is a plain one of a usual size on this machine.
+fn toolchain_text(file: &Path) -> Option<String> {
     const MOST_BYTES: u64 = 64 * 1024;
 
-    let real = match crate::paths::resolve_here(file, file) {
-        Ok(real) if real.is_file() => real,
-        _ => return false,
-    };
+    let real = crate::paths::resolve_here(file, file).ok()?;
+    if !real.is_file() {
+        return None;
+    }
     let mut text = String::new();
-    let read = std::fs::File::open(real)
-        .and_then(|file| file.take(MOST_BYTES + 1).read_to_string(&mut text));
-    // No name of a toolchain, a component or a target has one of these in it. A key can be written with escapes, but
-    // those need a `\`.
-    read.is_ok()
-        && text.len() as u64 <= MOST_BYTES
-        && text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .all(|line| !line.contains("path") && !line.contains(['/', '\\']))
+    let mut file = std::fs::File::open(real).ok()?.take(MOST_BYTES + 1);
+    file.read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MOST_BYTES).then_some(text)
+}
+
+/// The toolchain the content of a `rust-toolchain.toml` names, `Some(None)` where it leaves that to the user, and
+/// `None` where it does anything else.
+fn named_toolchain(text: &str) -> Option<Option<String>> {
+    const HARMLESS: [&str; 3] = ["components", "profile", "targets"];
+
+    let file: toml::Table = text.parse().ok()?;
+    let toolchain = file.get("toolchain")?.as_table()?;
+    if let Some(channel) = toolchain.get("channel") {
+        let name = channel.as_str().filter(|name| is_toolchain(name))?;
+        return (!toolchain.contains_key("path")).then(|| Some(name.to_owned()));
+    }
+    let harmless = toolchain.keys().all(|key| HARMLESS.contains(&&**key));
+    harmless.then_some(None)
+}
+
+/// Whether `name` can only be a toolchain's name: rustup takes a path too.
+fn is_toolchain(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
 #[cfg(test)]
@@ -234,46 +276,80 @@ mod toolchain_tests {
     use super::*;
 
     #[test]
-    fn a_toolchain_the_project_names_by_a_path_is_not_started() {
+    fn rustup_is_told_a_toolchain_by_its_name_and_never_a_path() {
         let dir = std::env::temp_dir().join(format!("axiomata-toolchain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("crate").join("src");
         std::fs::create_dir_all(&src).unwrap();
-        let refused = |program: &str| toolchain_refused(Path::new(program), &src).is_some();
-        assert!(!refused("rustfmt"));
-        let file = dir.join("rust-toolchain.toml");
-        for (text, named) in [
+        let told = |program: &str| toolchain(Path::new(program), &src).map_err(drop);
+        let named = |name: &str| Ok(Some(name.to_owned()));
+        assert_eq!(told("rustfmt"), Ok(None));
+        for (text, expected) in [
             (
                 "[toolchain]\nchannel = \"nightly-2026-01-01\"\ncomponents = [\"rustfmt\"]\n",
-                true,
+                named("nightly-2026-01-01"),
             ),
             (
-                "# see docs/path.md\n[toolchain]\nchannel = \"1.90\"\n",
-                true,
+                "# see docs/path.md\ntoolchain.channel = '1.90' # a/b\r\n",
+                named("1.90"),
             ),
-            ("[toolchain]\npath = '\\\\server\\share\\tc'\n", false),
-            ("[toolchain]\npath = \"tc\"\n", false),
-            ("toolchain = { \"p\\u0061th\" = \"tc\" }\n", false),
-            ("[toolchain]\nchannel = \"/tmp/tc\"\n", false),
+            ("[toolchain]\ntargets = [\"wasm32-wasip2\"]\n", Ok(None)),
+            ("[toolchain]\npath = '\\\\server\\share\\tc'\n", Err(())),
+            ("[toolchain]\npath = \"tc\"\n", Err(())),
+            (
+                "[toolchain]\nchannel = \"stable\"\npath = \"tc\"\n",
+                Err(()),
+            ),
+            ("toolchain = { \"p\\u0061th\" = \"tc\" }\n", Err(())),
+            // A line that is no comment, though it starts like one.
+            (
+                "toolchain = { x = \"\"\"\n#\"\"\", path = '/tmp/tc' }\n",
+                Err(()),
+            ),
+            (
+                "toolchain = { x = \'\'\'\n#\'\'\', path = '/tmp/tc' }\n",
+                Err(()),
+            ),
+            ("[toolchain]\nchannel = \"/tmp/tc\"\n", Err(())),
+            ("[toolchain]\nchannel = \"..\"\n", Err(())),
+            ("[toolchain]\nchannel = 'C:tc'\n", Err(())),
+            ("[toolchain]\nchannel = 1\n", Err(())),
+            ("\u{feff}[toolchain]\npath = \"tc\"\n", Err(())),
+            ("[toolchain\n", Err(())),
+            ("stable\n", Err(())),
+            ("", Err(())),
         ] {
-            std::fs::write(&file, text).unwrap();
-            for program in ["rustfmt", "/x/bin/rust-analyzer", "Cargo.exe"] {
-                assert_eq!(refused(program), !named, "{program}: {text}");
+            for file in ["rust-toolchain.toml", "rust-toolchain"] {
+                // Of the older file one word is a name.
+                if file == "rust-toolchain" && text == "stable\n" {
+                    continue;
+                }
+                std::fs::write(dir.join(file), text).unwrap();
+                for program in ["rustfmt", "/x/bin/rust-analyzer", "Cargo.exe"] {
+                    assert_eq!(told(program), expected, "{program}, {file}: {text}");
+                }
+                assert_eq!(told("prettier"), Ok(None));
+                std::fs::remove_file(dir.join(file)).unwrap();
             }
-            assert!(!refused("prettier"));
         }
-        // The nearest one counts, and both of its names.
-        std::fs::write(src.join("rust-toolchain"), "stable\n").unwrap();
-        assert!(!refused("rustfmt"));
+        // The nearest folder counts, and both files there.
+        std::fs::write(
+            dir.join("rust-toolchain.toml"),
+            "[toolchain]\npath = 'tc'\n",
+        )
+        .unwrap();
+        let old = src.join("rust-toolchain");
+        std::fs::write(&old, "stable\n").unwrap();
+        assert_eq!(told("rustfmt"), named("stable"));
         std::fs::write(src.join("rust-toolchain.toml"), "toolchain.path = 'tc'\n").unwrap();
-        assert!(refused("rustfmt"));
+        assert_eq!(told("rustfmt"), Err(()));
         std::fs::remove_file(src.join("rust-toolchain.toml")).unwrap();
-        std::fs::write(src.join("rust-toolchain"), [0xff, 0xfe]).unwrap();
-        assert!(refused("rustfmt"));
+        std::fs::write(&old, [0xff, 0xfe]).unwrap();
+        assert_eq!(told("rustfmt"), Err(()));
         // A folder of that name is none rustup could read.
-        std::fs::remove_file(src.join("rust-toolchain")).unwrap();
-        std::fs::create_dir(src.join("rust-toolchain")).unwrap();
-        assert!(refused("rustfmt"));
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(told("rustfmt"), Err(()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -287,7 +363,7 @@ mod toolchain_tests {
         let away = r"\\axiomata.invalid\share\x";
         std::os::windows::fs::symlink_file(away, dir.join("rust-toolchain.toml")).unwrap();
         let started = std::time::Instant::now();
-        assert!(toolchain_refused(Path::new("rustfmt.exe"), &dir).is_some());
+        assert!(toolchain(Path::new("rustfmt.exe"), &dir).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }

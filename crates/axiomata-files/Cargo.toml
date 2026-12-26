@@ -16,6 +16,8 @@ notify.workspace = true
 ignore.workspace = true
 regex.workspace = true
 globset.workspace = true
+# A project's `rust-toolchain.toml`, which decides what rustup starts: read as rustup does, or not trusted.
+toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # `process`: a language server is ended with the process group it leads.

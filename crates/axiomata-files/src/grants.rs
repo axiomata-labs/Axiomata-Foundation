@@ -62,7 +62,8 @@ impl Grant {
         let moved = || refused(&self.path, "a link leads elsewhere from here now");
         // Before the root looks the path up: a link to another machine is not followed.
         crate::paths::resolve_here(&self.path, &self.path).map_err(|err| match err.kind() {
-            std::io::ErrorKind::PermissionDenied if cfg!(windows) => moved(),
+            // Refused by the look at the way, not by the system.
+            std::io::ErrorKind::PermissionDenied if err.raw_os_error().is_none() => moved(),
             _ => io(&self.path)(err),
         })?;
         let root = match self.kind {
@@ -73,10 +74,23 @@ impl Grant {
             Some(name) => root.path().join(name),
             None => root.path().to_path_buf(),
         };
-        if real != self.path {
+        if real != self.path && !self.is_respelled(&real) {
             return Err(moved());
         }
         Ok(root)
+    }
+
+    /// Whether `real`, where the path leads, is the path itself, renamed in nothing but upper and lower case.
+    fn is_respelled(&self, real: &Path) -> bool {
+        let lower = |path: &Path| path.to_str().map(str::to_lowercase);
+        let is_link =
+            |path: &Path| fs::symlink_metadata(path).map_or(true, |meta| meta.is_symlink());
+        lower(real).is_some_and(|real| lower(&self.path) == Some(real))
+            && !self
+                .path
+                .ancestors()
+                .filter(|path| path.file_name().is_some())
+                .any(is_link)
     }
 }
 
@@ -343,7 +357,12 @@ mod tests {
         for grant in [&folder, &file, &below] {
             grant.root().unwrap();
         }
-        fs::remove_dir(dir.join("picked")).unwrap();
+        // Where case does not tell names apart, another spelling is the same folder still.
+        fs::rename(dir.join("picked"), dir.join("Picked")).unwrap();
+        if dir.join("picked").exists() {
+            folder.root().unwrap();
+        }
+        fs::remove_dir(dir.join("Picked")).unwrap();
         symlink_dir(dir.join("secret"), dir.join("picked")).unwrap();
         fs::remove_file(dir.join("note.md")).unwrap();
         symlink_file(dir.join("secret/key"), dir.join("note.md")).unwrap();

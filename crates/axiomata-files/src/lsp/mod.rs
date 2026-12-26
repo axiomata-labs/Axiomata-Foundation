@@ -556,12 +556,12 @@ impl LspHost {
         if let Some(running) = lock(&self.inner).started(&key, page) {
             return Ok(running);
         }
-        if let Some(reason) = crate::toolenv::toolchain_refused(&program, root.path()) {
-            return Err(FilesError::Refused {
+        let named = crate::toolenv::toolchain(&program, root.path()).map_err(|reason| {
+            FilesError::Refused {
                 path: root.path().to_path_buf(),
                 reason,
-            });
-        }
+            }
+        })?;
         let Some(_counted) = Counted::up_to(MAX_STARTING, &self.starts) else {
             return Err(FilesError::Refused {
                 path: root.path().to_path_buf(),
@@ -613,6 +613,9 @@ impl LspHost {
         let toolchain = servers::toolchain_roots(server, &program, &self.search, home.as_deref());
         let mut command = Command::new(&program);
         crate::toolenv::apply(&mut command, &self.search);
+        if let Some(named) = named {
+            command.env(crate::toolenv::RUSTUP_TOOLCHAIN, named);
+        }
         // The question can outlast a shutdown's wait: nothing starts after it then.
         if lock(&self.inner).closed {
             return Err(shut_down(root));
