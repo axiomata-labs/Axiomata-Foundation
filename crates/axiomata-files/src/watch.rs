@@ -439,6 +439,25 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_file_replaced_by_a_link_is_gone_and_the_links_target_not_watched() {
+        let dir = temp_dir();
+        fs::write(dir.join("picked.md"), "one").unwrap();
+        fs::write(dir.join("beside.md"), "never picked").unwrap();
+        let root = Root::single_file(&dir.join("picked.md")).unwrap();
+        let (watcher, rx) = watcher();
+        watcher.watch("grant:1", &root, "picked.md").unwrap();
+
+        crate::testing::symlink("beside.md", dir.join("link")).unwrap();
+        fs::rename(dir.join("link"), dir.join("picked.md")).unwrap();
+        let change = next(&rx);
+        assert_eq!((change.kind, change.version), (ChangeKind::Deleted, None));
+
+        fs::write(dir.join("beside.md"), "changed").unwrap();
+        assert!(quiet(&rx));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn watch_applies_the_root_guard() {
         let dir = temp_dir();
         let root = Root::dir(&dir, LinkPolicy::Strict).unwrap();

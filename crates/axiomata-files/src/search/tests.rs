@@ -193,6 +193,11 @@ fn a_single_file_root_searches_its_file() {
     let (dir, _) = tree(&[("one.md", b"find me"), ("two.md", b"find me")]);
     let root = Root::single_file(&dir.join("one.md")).unwrap();
     assert_eq!(run(&root, &query("find")).0, vec!["one.md:0:0-4"]);
+
+    // Nor the file beside it, through a link put in its place.
+    fs::remove_file(dir.join("one.md")).unwrap();
+    crate::testing::symlink("two.md", dir.join("one.md")).unwrap();
+    assert!(run(&root, &query("find")).0.is_empty());
     let _ = fs::remove_dir_all(dir);
 }
 

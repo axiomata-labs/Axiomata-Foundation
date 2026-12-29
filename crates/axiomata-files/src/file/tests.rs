@@ -598,6 +598,46 @@ fn a_single_file_root_gives_out_that_file_only() {
 }
 
 #[test]
+fn a_link_in_the_place_of_the_picked_file_is_not_followed() {
+    use crate::testing::symlink;
+    let fx = Fixture::new();
+    let picked = fx.dir.join("notes/inbox.md");
+    let beside = fx.dir.join("notes/other.md");
+    fs::write(&beside, "never picked").unwrap();
+    let root = Root::single_file(&picked).unwrap();
+
+    fs::remove_file(&picked).unwrap();
+    symlink(&beside, &picked).unwrap();
+    assert_eq!(kind(root.resolve("inbox.md")), "Refused");
+    assert_eq!(
+        kind(read_text(&root, "inbox.md", MAX_READ_BYTES)),
+        "Refused"
+    );
+    assert_eq!(
+        kind(read_bytes(&root, "inbox.md", MAX_READ_BYTES)),
+        "Refused"
+    );
+    assert_eq!(kind(current_version(&root, "inbox.md")), "Refused");
+    assert_eq!(
+        kind(write_text(&root, "inbox.md", "x", None, MAX_WRITE_BYTES)),
+        "Refused"
+    );
+    assert_eq!(kind(delete(&root, "inbox.md")), "Refused");
+    assert_eq!(fs::read_to_string(&beside).unwrap(), "never picked");
+    assert!(fs::symlink_metadata(&picked).unwrap().is_symlink());
+
+    // A new file under the name is what an editor's own save leaves there, and is given out.
+    fs::remove_file(&picked).unwrap();
+    fs::write(&picked, "saved elsewhere").unwrap();
+    assert_eq!(
+        read_text(&root, "inbox.md", MAX_READ_BYTES)
+            .unwrap()
+            .content,
+        "saved elsewhere"
+    );
+}
+
+#[test]
 fn a_directory_root_must_be_a_directory() {
     let fx = Fixture::new();
     assert_eq!(

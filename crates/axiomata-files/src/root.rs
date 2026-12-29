@@ -10,7 +10,8 @@
 //!   directory cannot redirect the path;
 //! * the entry itself must be a regular file or not exist yet — never a
 //!   directory, FIFO or device (reading a FIFO would block forever);
-//! * links follow the root's [`LinkPolicy`];
+//! * links follow the root's [`LinkPolicy`]; in a root of a single file no
+//!   symlink is followed at all;
 //! * on Windows, every part of the path must be the entry's own name: no
 //!   short name (`GIT~1`), no stream (`file:x`), no device (`NUL`), no dot or
 //!   space at the end — what a caller judges by its name is what is opened.
@@ -27,9 +28,10 @@ pub enum LinkPolicy {
     /// No symlinked file and no hard-linked file at all. The Second-Brain
     /// workspace, which agents write into unattended, keeps this line.
     Strict,
-    /// A symlink is followed if its target lies inside the same root; a
-    /// hard link is allowed (pnpm's `node_modules` is made of them). For
-    /// code the owner opened on purpose: IDE projects, worktrees, grants.
+    /// A symlink is followed if its target lies inside the same root — never
+    /// in one of a single file ([`Root::single_file`]); a hard link is
+    /// allowed (pnpm's `node_modules` is made of them). For code the owner
+    /// opened on purpose: IDE projects, worktrees, grants.
     Contained,
 }
 
@@ -95,9 +97,10 @@ impl Root {
 
     /// A root that gives out exactly one file: what picking a single file in
     /// the open dialog grants (E7). The only relative path it accepts is the
-    /// file's own name. Always [`LinkPolicy::Contained`] — the file was
-    /// canonicalised here, so it is no symlink, and it may well be a hard
-    /// link the owner chose deliberately.
+    /// file's own name. Always [`LinkPolicy::Contained`] — it may well be a
+    /// hard link the owner chose deliberately. The file was canonicalised
+    /// here, so it is no symlink: one found under its name later was put in
+    /// its place and is refused, even if it leads to a file beside it.
     ///
     /// # Errors
     ///
@@ -234,11 +237,18 @@ impl Root {
     }
 
     /// The symlink branch of [`Self::resolve_entry`]: refused outright under
-    /// [`LinkPolicy::Strict`], followed under [`LinkPolicy::Contained`] if the
-    /// target is an existing regular file inside this root.
+    /// [`LinkPolicy::Strict`] and in a single-file root, whose folder was never
+    /// granted; followed under [`LinkPolicy::Contained`] if the target is an
+    /// existing regular file inside this root.
     fn resolve_symlink(&self, rel_path: &Path, entry: PathBuf) -> Result<Resolved, FilesError> {
         if self.policy == LinkPolicy::Strict {
             return Err(refused(rel_path, "symlinks are refused"));
+        }
+        if self.only.is_some() {
+            return Err(refused(
+                rel_path,
+                "a link took the place of the picked file",
+            ));
         }
         // A dangling link is refused rather than written through: the write
         // would create a file wherever the link happens to point.
