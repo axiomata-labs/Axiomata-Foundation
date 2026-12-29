@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
 use crate::{
     FilesError, GrantStore, LinkPolicy, Root, delete, delete_tree, list_dir, make_dir, make_dirs,
-    read_text, rename_entry, write_text,
+    read_bytes, read_text, rename_entry, write_text,
 };
 
 const MOST: u64 = 1024;
@@ -167,6 +167,7 @@ fn a_junction_is_a_link() {
     assert_eq!(listed.entries[0].kind, crate::EntryKind::Link);
     assert!(is_refused(list_dir(&root, "out")));
     assert!(is_refused(read_text(&root, "out/secret", MOST)));
+    assert!(is_refused(read_bytes(&root, "out/secret", MOST)));
     assert!(is_refused(write_text(&root, "out/new", "x", None, MOST)));
     assert!(is_refused(make_dirs(&root, "out/new")));
     // Past the guard, as if it was put there after it: the walk itself refuses it.

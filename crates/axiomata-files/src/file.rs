@@ -117,8 +117,8 @@ pub struct Audio {
 /// [`FilesError::NotFound`] if it does not exist,
 /// [`FilesError::TooLarge`] over `max_bytes` (also if it grows past it
 /// while being read), [`FilesError::NotUtf8`] for binary content (see
-/// [`text_from_bytes`]), every guard failure of [`Root::resolve`], and [`FilesError::Io`] if the file cannot be
-/// read.
+/// [`text_from_bytes`]), every guard failure of [`Root::resolve`], and [`FilesError::Io`] if its folder is missing or
+/// the file cannot be read.
 pub fn read_text(root: &Root, rel: &str, max_bytes: u64) -> Result<TextFile, FilesError> {
     let resolved = root.resolve_entry(rel)?;
     if !resolved.exists {
@@ -135,6 +135,25 @@ pub fn read_text(root: &Root, rel: &str, max_bytes: u64) -> Result<TextFile, Fil
         modified: meta.modified().ok().map(DateTime::<Utc>::from),
         large,
     })
+}
+
+/// Reads a file of at most `max_bytes` as it is, whatever its name and content — for a caller that hands the bytes on
+/// (a PDF to a plugin). The whole file is held in memory: choose `max_bytes` by what one read may cost, not `u64::MAX`.
+///
+/// The bytes come without a [`Version`]: where one is needed, [`Version::of`] makes it from them.
+///
+/// # Errors
+///
+/// [`FilesError::NotFound`] if it does not exist, [`FilesError::TooLarge`] over `max_bytes` (also if it grows past it
+/// while being read), [`FilesError::Io`] if its folder is missing, it cannot be read or memory does not hold it, and
+/// every guard failure of [`Root::resolve`].
+pub fn read_bytes(root: &Root, rel: &str, max_bytes: u64) -> Result<Vec<u8>, FilesError> {
+    let resolved = root.resolve_entry(rel)?;
+    if !resolved.exists {
+        return Err(FilesError::NotFound { path: rel.into() });
+    }
+    let (bytes, _) = read_capped(root, rel, &resolved.target, max_bytes)?;
+    Ok(bytes)
 }
 
 /// `bytes` as text, or `None` for binary content: not UTF-8, or valid UTF-8
@@ -259,11 +278,7 @@ pub fn read_image(root: &Root, rel: &str, max_bytes: u64) -> Result<Image, Files
             "not a supported image type (png/jpeg/gif/webp/bmp/tiff/heic/avif)",
         )
     })?;
-    let resolved = root.resolve_entry(rel)?;
-    if !resolved.exists {
-        return Err(FilesError::NotFound { path: rel.into() });
-    }
-    let (bytes, _) = read_capped(root, rel, &resolved.target, max_bytes)?;
+    let bytes = read_bytes(root, rel, max_bytes)?;
     Ok(encode_image(rel, mime, &bytes))
 }
 
@@ -277,15 +292,10 @@ pub fn read_image(root: &Root, rel: &str, max_bytes: u64) -> Result<Image, Files
 pub fn read_audio(root: &Root, rel: &str, max_bytes: u64) -> Result<Audio, FilesError> {
     let mime = audio_mime(rel)
         .ok_or_else(|| refused(rel, "not a supported audio type (mp3/m4a/wav/flac/ogg)"))?;
-    let resolved = root.resolve_entry(rel)?;
-    if !resolved.exists {
-        return Err(FilesError::NotFound { path: rel.into() });
-    }
-    let (bytes, _) = read_capped(root, rel, &resolved.target, max_bytes)?;
     Ok(Audio {
         rel: normalise(rel),
         mime,
-        bytes,
+        bytes: read_bytes(root, rel, max_bytes)?,
     })
 }
 
@@ -401,14 +411,27 @@ fn read_capped(
     if meta.len() > max_bytes {
         return Err(too_large());
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io(target))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(too_large());
-    }
+    let bytes = read_at_most(file, meta.len(), max_bytes)
+        .map_err(io(target))?
+        .ok_or_else(too_large)?;
     Ok((bytes, meta))
+}
+
+/// All of `reader`, or `None` if it holds more than `max_bytes`. `expected` is how much it is said to hold; memory is
+/// asked for, not taken, since a sparse file may claim any size and a failed allocation would end the whole program.
+/// That stops only a size the system will not promise: what keeps a read small is `max_bytes`.
+fn read_at_most(
+    reader: impl Read,
+    expected: u64,
+    max_bytes: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(expected).unwrap_or(usize::MAX))?;
+    // Saturating: `u64::MAX` would wrap to a limit of nothing and read every file as empty.
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max_bytes).then_some(bytes))
 }
 
 fn normalise(rel: &str) -> String {

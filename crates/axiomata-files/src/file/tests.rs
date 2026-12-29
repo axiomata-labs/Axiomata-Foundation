@@ -154,6 +154,107 @@ fn refuses_binary_content_as_not_utf8() {
 }
 
 #[test]
+fn reads_bytes_whatever_the_name_and_content() {
+    let fx = Fixture::new();
+    let binary = [0xff, 0xfe, 0x00, b'\r', b'\n'];
+    for policy in [LinkPolicy::Strict, LinkPolicy::Contained] {
+        let root = fx.root(policy);
+        for rel in ["paper.pdf", "blob", "notes/not-a-picture.png"] {
+            fs::write(fx.dir.join(rel), binary).unwrap();
+            assert_eq!(
+                read_bytes(&root, rel, MAX_READ_BYTES).unwrap(),
+                binary,
+                "{policy:?} {rel}"
+            );
+        }
+        fs::write(fx.dir.join("empty"), "").unwrap();
+        assert!(read_bytes(&root, "empty", 0).unwrap().is_empty());
+        assert_eq!(
+            kind(read_bytes(&root, "missing.pdf", MAX_READ_BYTES)),
+            "NotFound"
+        );
+    }
+}
+
+#[test]
+fn reads_bytes_up_to_the_callers_limit_and_no_further() {
+    let fx = Fixture::new();
+    let root = fx.root(LinkPolicy::Strict);
+    fs::write(fx.dir.join("ten"), [7; 10]).unwrap();
+    assert_eq!(read_bytes(&root, "ten", 10).unwrap(), [7; 10]);
+    for limit in [9, 0] {
+        assert!(
+            matches!(
+                read_bytes(&root, "ten", limit),
+                Err(FilesError::TooLarge { limit: named, .. }) if named == limit
+            ),
+            "{limit}"
+        );
+    }
+    // The largest limit there is must not wrap around to nothing.
+    assert_eq!(read_bytes(&root, "ten", u64::MAX).unwrap(), [7; 10]);
+}
+
+#[test]
+fn a_file_that_grows_while_it_is_read_is_still_held_to_the_limit() {
+    let grown = [7; 10];
+    assert_eq!(read_at_most(&grown[..], 4, 9).unwrap(), None);
+    assert_eq!(read_at_most(&grown[..], 4, 10).unwrap().unwrap(), grown);
+    // One byte past the limit tells; the rest, which may never end, is not read.
+    let mut rest = &grown[..];
+    assert_eq!(read_at_most(&mut rest, 4, 5).unwrap(), None);
+    assert_eq!(rest.len(), 4);
+}
+
+#[test]
+fn a_file_no_memory_can_hold_is_an_error_not_the_end_of_the_program() {
+    let err = read_at_most(std::io::empty(), u64::MAX, u64::MAX).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::OutOfMemory);
+}
+
+#[test]
+fn reads_no_bytes_past_the_guard() {
+    use crate::testing::symlink;
+    let fx = Fixture::new();
+    symlink("notes/inbox.md", fx.dir.join("inner.md")).unwrap();
+    symlink(fx.outside.join("secret.md"), fx.dir.join("outer.md")).unwrap();
+    symlink(&fx.outside, fx.dir.join("dir-link")).unwrap();
+    symlink(fx.dir.join("gone.md"), fx.dir.join("dangling.md")).unwrap();
+
+    for policy in [LinkPolicy::Strict, LinkPolicy::Contained] {
+        let root = fx.root(policy);
+        for rel in [
+            "outer.md",
+            "dir-link/secret.md",
+            "dangling.md",
+            "../x.md",
+            "/etc/hosts",
+            "",
+            "notes",
+        ] {
+            assert_eq!(
+                kind(read_bytes(&root, rel, MAX_READ_BYTES)),
+                "Refused",
+                "{policy:?} {rel:?}"
+            );
+        }
+    }
+    // A link that stays inside is the policy's to allow.
+    assert_eq!(
+        kind(read_bytes(
+            &fx.root(LinkPolicy::Strict),
+            "inner.md",
+            MAX_READ_BYTES
+        )),
+        "Refused"
+    );
+    assert_eq!(
+        read_bytes(&fx.root(LinkPolicy::Contained), "inner.md", MAX_READ_BYTES).unwrap(),
+        b"# Inbox\n"
+    );
+}
+
+#[test]
 fn writes_with_a_matching_version_and_refuses_a_stale_one() {
     let fx = Fixture::new();
     let root = fx.root(LinkPolicy::Strict);
@@ -280,6 +381,7 @@ fn refuses_a_fifo_instead_of_blocking_on_it() {
     assert!(status.success());
     let root = fx.root(LinkPolicy::Contained);
     assert_eq!(kind(read_text(&root, "pipe", MAX_READ_BYTES)), "Refused");
+    assert_eq!(kind(read_bytes(&root, "pipe", MAX_READ_BYTES)), "Refused");
 }
 
 #[test]
@@ -300,6 +402,11 @@ fn strict_refuses_every_symlink_and_hard_link() {
     ] {
         assert_eq!(
             kind(read_text(&root, rel, MAX_READ_BYTES)),
+            "Refused",
+            "{rel}"
+        );
+        assert_eq!(
+            kind(read_bytes(&root, rel, MAX_READ_BYTES)),
             "Refused",
             "{rel}"
         );
@@ -473,6 +580,11 @@ fn a_single_file_root_gives_out_that_file_only() {
     for rel in ["other.md", "../notes/inbox.md", "sub/inbox.md", "new.md"] {
         assert_eq!(
             kind(read_text(&root, rel, MAX_READ_BYTES)),
+            "Refused",
+            "{rel}"
+        );
+        assert_eq!(
+            kind(read_bytes(&root, rel, MAX_READ_BYTES)),
             "Refused",
             "{rel}"
         );
